@@ -88,15 +88,11 @@ def decode_text(value):
     return json.loads(value)
 
 
-def load_lrl(case, head, full, folder):
+def save_video_frames(paths, head, full, folder):
     import cv2
-    with h5py.File(case["source_h5"]["path"], "r") as f:
-        qpos = f["traj_0/obs/agent/qpos"]
-        joints = {i: {k: decode_text(qpos[i])[k] for k in JOINTS} for i in head}
-        success = f["traj_0/success"][:].astype(bool)
     for camera in CAMERAS:
         need = head if camera == "head_camera" else full
-        capture = cv2.VideoCapture(case["source_videos"][camera]["path"])
+        capture = cv2.VideoCapture(str(paths[camera]))
         for i in range(max(need) + 1):
             if not capture.grab():
                 raise ValueError("Video shorter than required")
@@ -106,6 +102,14 @@ def load_lrl(case, head, full, folder):
                     raise ValueError("Video decode failed")
                 save_image(folder / f"{i:06d}_{camera}.jpg", cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         capture.release()
+
+
+def load_lrl(case, head, full, folder):
+    with h5py.File(case["source_h5"]["path"], "r") as f:
+        qpos = f["traj_0/obs/agent/qpos"]
+        joints = {i: {k: decode_text(qpos[i])[k] for k in JOINTS} for i in head}
+        success = f["traj_0/success"][:].astype(bool)
+    save_video_frames({c: case["source_videos"][c]["path"] for c in CAMERAS}, head, full, folder)
     return joints, success
 
 

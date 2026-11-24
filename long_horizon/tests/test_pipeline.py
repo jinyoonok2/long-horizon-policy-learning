@@ -35,6 +35,15 @@ class DemoTests(unittest.TestCase):
         self.assertLess(len(kept), 40)
 
 
+class OpeningDemoTests(unittest.TestCase):
+    def test_queries_are_on_grid_with_full_history(self):
+        from long_horizon.dataset.openings import demo_queries
+        for success in (61, 99, 123, 200):
+            rows = demo_queries(success)
+            self.assertTrue(all(e % 5 == 0 and e >= 60 and f >= 60 for f, e, _, _ in rows))
+            self.assertEqual([f for f, _, c, _ in rows if c == "finish"], [success])
+
+
 class MixTests(unittest.TestCase):
     def test_caps_share_across_origins(self):
         rows = [dict(target=dict(command=c), origin=o, episode=f"{o}{i % 50}", query=i)

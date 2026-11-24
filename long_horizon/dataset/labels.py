@@ -10,23 +10,33 @@ from ..core.contracts import CONTINUE, FINISH, STOP
 @dataclass(frozen=True)
 class Rules:
     progress_fraction: float = .01   # door movement that counts as progress
-    stall_margin: int = 40           # actions after last progress before `recover`
-    minimum_opening: int = 100       # never label a young attempt as failed
-    minimum_observed: int = 200      # a failed attempt must have been given this long
+    # Calibrated on 189 successful MolmoBot openings: 8.5% stall longer than 150
+    # actions and 6.3% show no progress by 150 (at 40 and 100: 100% and 16%).
+    stall_margin: int = 150          # actions after last progress before `recover`
+    minimum_opening: int = 150       # never label a young attempt as failed
+    minimum_observed: int = 350      # a failed attempt must have been given this long
     near_ready_scale: float = 2.0    # ambiguous band just outside readiness
     ready_m: float = .08
     ready_rad: float = .12
     max_recoveries: int = 2
+    regrasp_gap: int = 20            # ungrasped actions before contact counts as new
 
 
 def last_progress(states, rules):
-    """Last action where the door advanced or the handle was grasped."""
+    """Last action where the door advanced or a new grasp began."""
     best, last = states[0]["opening_fraction"], states[0]["action_count"]
+    free = rules.regrasp_gap
     for s in states:
         if s["opening_fraction"] >= best + rules.progress_fraction:
             best, last = s["opening_fraction"], s["action_count"]
+        # A fresh grasp is progress; holding a stuck handle, or flickering
+        # contact, is not.
         if s["grasped"]:
-            last = s["action_count"]
+            if free >= rules.regrasp_gap:
+                last = s["action_count"]
+            free = 0
+        else:
+            free += 1
     return last
 
 

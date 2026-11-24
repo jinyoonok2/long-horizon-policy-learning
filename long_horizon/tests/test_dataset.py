@@ -39,8 +39,18 @@ class LabelTests(unittest.TestCase):
         labels = label_episode(*self.opening(400, truth))
         by = {a: c for a, (c, _) in zip(range(0, 401, 5), labels)}
         self.assertEqual(by[50], "continue")
-        self.assertIsNone(by[120])
-        self.assertEqual(by[200], "recover")
+        self.assertIsNone(by[200])
+        self.assertEqual(by[300], "recover")
+
+    def test_holding_a_stuck_handle_is_not_progress(self):
+        truth = [state(a, grasped=a >= 60) for a in range(0, 401)]
+        by = {a: c for a, (c, _) in zip(range(0, 401, 5), label_episode(*self.opening(400, truth)))}
+        self.assertEqual(by[55], "continue")
+        self.assertIsNone(by[200])
+        self.assertEqual(by[300], "recover")
+        flicker = [state(a, grasped=a >= 60 and a % 3 == 0) for a in range(0, 401)]
+        by = {a: c for a, (c, _) in zip(range(0, 401, 5), label_episode(*self.opening(400, flicker)))}
+        self.assertEqual(by[300], "recover")
 
     def test_short_failed_attempt_is_dropped(self):
         truth = [state(a) for a in range(0, 101)]

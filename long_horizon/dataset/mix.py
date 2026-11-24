@@ -15,6 +15,7 @@ FOLDER_ARMS = dict(live="live", induced="induced", corrections="corrections")
 def live_rows(root, task):
     split = json.loads((root / "split.json").read_text())
     houses = {h: p for p in ("train", "calibration") for h in split["pap"][p]}
+    houses.update({h: "train" for h in split["pap"].get("new_train", [])})
     rows, report = [], Counter()
     for kind in FOLDER_ARMS:
         for folder in sorted((root / "episodes" / kind).glob("*")):
@@ -78,7 +79,13 @@ def main():
         raise FileExistsError(a.output)
     task = TASKS["nav_open_door"]
     rows, report = live_rows(a.root, task)
-    rows += lines(a.root / "demos/rows.jsonl")
+    for path in sorted((a.root / "demos").glob("*rows.jsonl")):
+        rows += lines(path)
+    split = json.loads((a.root / "split.json").read_text())
+    held = ({f"pap_success270:{h}" for h in split["pap"]["development"]}
+            | {f"lrl601:{h}" for h in split["lrl"]["development"]})
+    if held & {str(r["house"]) for r in rows}:
+        raise ValueError("Held-out development house in training rows")
     parts = {k: [r for r in rows if r["partition"] == k] for k in ("train", "calibration")}
     if {r["house"] for r in parts["train"]} & {r["house"] for r in parts["calibration"]}:
         raise ValueError("House overlap")

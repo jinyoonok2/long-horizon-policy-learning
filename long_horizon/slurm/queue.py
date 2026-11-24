@@ -21,6 +21,10 @@ exec "$PART_PYTHON" -u -m long_horizon run "${args[@]}"
 
 def cases(dataset, partition):
     split = json.loads((dataset / "split.json").read_text())
+    if partition == "new_train":
+        houses = set(split["pap"]["new_train"])
+        return {path.parts[-3]: path.resolve() for path in sorted((dataset / "starts").glob("*/mission/case.json"))
+                if int(path.parts[-3].split("_")[-1]) in houses}
     wanted, found = set(split["pap"]["cases"][partition]), {}
     for source in ("pap_starts_000_199", "pap_starts_200_399"):
         for path in sorted((dataset / "sources" / source).glob("*/inputs/mission/case.json")):
@@ -34,7 +38,7 @@ def main():
     p.add_argument("--dataset", type=Path, required=True)
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True, help="folder that receives one subfolder per episode")
-    p.add_argument("--partition", choices=("train", "calibration", "development"), required=True)
+    p.add_argument("--partition", choices=("train", "calibration", "development", "new_train"), required=True)
     p.add_argument("--arms", nargs="+", required=True)
     p.add_argument("--starts", type=int, required=True)
     p.add_argument("--skip", type=int, default=0)
