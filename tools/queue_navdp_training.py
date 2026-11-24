@@ -10,6 +10,7 @@ def main():
     parser.add_argument('--run',type=Path,required=True)
     parser.add_argument('--previous-run',type=Path,required=True)
     parser.add_argument('--import-check',type=Path,required=True)
+    parser.add_argument('--repair',default='prime native evaluation package before importing its task sampler')
     args=parser.parse_args()
     project=Path(__file__).resolve().parents[1]
     run=args.run.resolve();previous=args.previous_run.resolve()
@@ -22,7 +23,7 @@ def main():
     run.mkdir(parents=True,exist_ok=False);(run/'logs').mkdir();(run/'source').mkdir()
     shutil.copytree(project/'navigation_opening',run/'source/navigation_opening',
         ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
-    plan.update(previous_attempt=str(previous),repair='prime native evaluation package before importing its task sampler',
+    plan.update(previous_attempt=str(previous),repair=args.repair,
         import_check=str(args.import_check.resolve()),import_check_sha256=digest(args.import_check),
         source_sha256={str(p.relative_to(run/'source')):digest(p) for p in (run/'source/navigation_opening').rglob('*.py')})
     (run/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')

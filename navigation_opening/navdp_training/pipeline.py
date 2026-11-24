@@ -13,7 +13,7 @@ def save(path,value):
 def prepare(model,manifest,output):
     from .render import frames
     output=Path(output);output.mkdir(parents=True,exist_ok=True)
-    records=[];began=time.perf_counter()
+    records=[];skipped=[];began=time.perf_counter()
     for number,case in enumerate(manifest['cases']):
         path=output/(case['case_id']+'.h5')
         identity=dict(case_id=case['case_id'],source_sha256=case['source_h5']['sha256'],
@@ -29,7 +29,17 @@ def prepare(model,manifest,output):
                 poses=np.array([decode(x)['base'] for x in f['traj_0/obs/agent/qpos'][:case['opening']+1]])
             specs=[targets(poses,i,case['opening']) for i in case['query_frames']]
             indices={i for item in specs for i in item['history'] if i>=0}
-            rgb,depth=frames(case,indices,output/'scene_logs'/case['case_id'])
+            try:rgb,depth=frames(case,indices,output/'scene_logs'/case['case_id'])
+            except Exception as error:
+                # Matched by name: importing the task package here breaks native import order.
+                if type(error).__name__!='HouseInvalidForTask':raise
+                # Only an uncompilable scene may be skipped; every skip is recorded.
+                skipped.append(dict(case_id=case['case_id'],house=case['house'],partition=case['partition'],
+                    samples=case['samples'],error=str(error)[:400]))
+                save(output/'skipped_scenes.json',skipped)
+                if len(skipped)>max(5,.05*len(manifest['cases'])):raise RuntimeError('Too many uncompilable scenes')
+                print(json.dumps(dict(case=case['case_id'],skipped='uncompilable_scene')),flush=True)
+                continue
             memories=[]
             model.eval()
             with torch.inference_mode():
@@ -54,7 +64,8 @@ def prepare(model,manifest,output):
         save(output/'status.json',dict(state='preparing',cases_complete=number+1,cases_total=len(manifest['cases']),elapsed_seconds=time.perf_counter()-began))
         print(json.dumps(dict(case=case['case_id'],prepared=number+1,total=len(manifest['cases']))),flush=True)
     save(output/'records.json',records)
-    save(output/'status.json',dict(state='ready',records=len(records),samples=manifest['samples'],elapsed_seconds=time.perf_counter()-began))
+    save(output/'status.json',dict(state='ready',records=len(records),skipped_scenes=len(skipped),
+        samples={split:sum(r['samples'] for r in records if r['partition']==split) for split in manifest['samples']},elapsed_seconds=time.perf_counter()-began))
     return records
 
 def batch_data(records,selection,device):
