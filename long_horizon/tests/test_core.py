@@ -112,6 +112,19 @@ class RuntimeTests(unittest.TestCase):
             validate(dict(packets[0][0], success=True), TASK)
 
 
+class RetreatTests(unittest.TestCase):
+    def test_prefers_straight_back_then_turns_then_shortens(self):
+        from long_horizon.skills.recover import choose_retreat
+        pose = np.array([0., 0., 0.])
+        np.testing.assert_allclose(choose_retreat(pose, lambda p: True), [-.45, 0, 0], atol=1e-9)
+        wall = choose_retreat(pose, lambda p: p[0] > -.40)
+        self.assertAlmostEqual(float(np.hypot(*wall[:2])), .45)
+        self.assertGreater(abs(wall[1]), .1)
+        near = choose_retreat(pose, lambda p: abs(p[1]) < .05 and p[0] > -.2)
+        np.testing.assert_allclose(near, [-.15, 0, 0], atol=1e-9)
+        self.assertIsNone(choose_retreat(pose, lambda p: False))
+
+
 class TeacherTests(unittest.TestCase):
     def test_teacher_recovers_then_finishes(self):
         world = dict(skill="idle", n=0, attempts=0)

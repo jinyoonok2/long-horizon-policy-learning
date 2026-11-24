@@ -11,4 +11,4 @@ def door_factories(sim_task, case, checkpoint, home, route=None, *, approach=Non
                                          case["approach_pose"] if approach is None else approach,
                                          route, cache=navigation_cache),
         open=lambda: MolmoBotOpening(sim_task, case["target"], checkpoint, case["seed"], cache=opening_cache),
-        recover=lambda: ReleaseRetreatHome(sim_task, home))
+        recover=lambda: ReleaseRetreatHome(sim_task, home, case["target"]))

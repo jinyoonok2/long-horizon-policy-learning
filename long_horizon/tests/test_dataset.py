@@ -74,6 +74,12 @@ class LabelTests(unittest.TestCase):
         qs = [query(a, "navigate", a, 1) for a in range(0, 100, 5)]
         self.assertEqual({c for c, _ in label_episode(qs, [state(a) for a in range(0, 100)])}, {None})
 
+    def test_failed_recovery_teaches_nothing(self):
+        qs = [query(a, "recover", a, 1) for a in range(0, 50, 5)]
+        self.assertEqual({c for c, _ in label_episode(qs, [state(a) for a in range(0, 50)])}, {None})
+        done = [state(a, recovered=a >= 40) for a in range(0, 50)]
+        self.assertEqual([c for c, _ in label_episode(qs, done)], ["continue"] * 8 + ["navigate"] * 2)
+
     def test_navigation_labels(self):
         qs = [query(a, "navigate", a, 1) for a in (0, 5, 10)]
         truth = [state(0), state(5, approach_distance_m=.12, approach_yaw_error=.1), state(10, ready=True, approach_distance_m=.05)]

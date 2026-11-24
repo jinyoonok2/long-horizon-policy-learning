@@ -13,7 +13,7 @@ TASK = TaskSpec(
     skills=(
         SkillSpec(NAVIGATE, "drive to the door until the robot is placed to manipulate it", 1000),
         SkillSpec(OPEN, "grasp the handle and open the door", 500),
-        SkillSpec(RECOVER, "after a failed opening, release the handle, back away and reset the arms", 200, 2),
+        SkillSpec(RECOVER, "after a failed opening, release the handle, back away and reset the arms", 300, 2),
     ),
     transitions={IDLE: (NAVIGATE, STOP), NAVIGATE: (OPEN, STOP),
                  OPEN: (FINISH, RECOVER, STOP), RECOVER: (NAVIGATE, STOP)},

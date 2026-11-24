@@ -96,7 +96,12 @@ def label_episode(queries, truth, rules=Rules()):
             else:
                 labels.append((None, "failure_not_yet_evident"))
         elif skill == "recover":
-            labels.append(("navigate", "recovered") if state["recovered"] else (CONTINUE, "recovering"))
+            if state["recovered"]:
+                labels.append(("navigate", "recovered"))
+            elif any(s["recovered"] for s in seg["states"]):
+                labels.append((CONTINUE, "recovering"))
+            else:
+                labels.append((None, "recovery_never_completed"))
         else:
             raise ValueError("Unlabelled skill: " + skill)
     return labels
