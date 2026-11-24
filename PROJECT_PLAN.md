@@ -73,8 +73,13 @@ runtime aborts only on sustained non-target contact during navigation. Failed
 openings go `open -> recover -> navigate`, at most twice. Open, finish, recover
 and stop need two consecutive votes.
 
-Not yet built: Qwen serving and training for this schema, the LRL/success270
-importer, and NavDP as a `navigate` implementation (after November 29).
+Also written: the LRL/success270 importer, row mixing, Qwen training and serving
+for this schema, and a gated Slurm pipeline (`pipeline_20261124_01` under
+`artifacts/recordings/long_horizon/`): smoke test, 16-start recovery test,
+collection of about 500 episodes, mixing, then training. Each stage is submitted only
+if the previous gate passes; read each run's `gate.json`. Training and serving
+have not been run. Still to build: LRL evaluation starts, the evaluation array,
+and NavDP as a `navigate` implementation (after November 29).
 `legacy/` holds symlinks classifying older code, data and artifacts; the real
 files stay in place because jobs, hashes and path lookups depend on them.
 
@@ -83,7 +88,7 @@ files stay in place because jobs, hashes and path lookups depend on them.
 | Run | Snapshot status | Budget and authoritative records |
 | --- | --- | --- |
 | Qwen v2, LRL demonstrations | Training, epoch 1; last checked near update 3,171 | 431 Train / 168 development episodes; 54,661 / 22,352 decisions; two epochs, 14,312 optimizer updates. [Status](artifacts/models/high_level/v2_decision_lrl601_20261122_01/training/status.json), [jobs](artifacts/models/high_level/v2_decision_lrl601_20261122_01/jobs.json), [recipe](artifacts/models/high_level/v2_decision_lrl601_20261122_01/train_plan.json). |
-| NavDP, repaired attempt `_02` | Pilot queued; full run depends on pilot success | 30,294 / 13,001 navigation examples; full run is two epochs, batch 16, 3,788 updates. [Jobs](artifacts/models/navigation/navdp_lrl599_20261124_02/jobs.json), [recipe](artifacts/models/navigation/navdp_lrl599_20261124_02/plan.json). |
+| NavDP, repaired attempt `_02` | Pilot passed November 24; full run released | 30,294 / 13,001 navigation examples; full run is two epochs, batch 16, 3,788 updates. [Jobs](artifacts/models/navigation/navdp_lrl599_20261124_02/jobs.json), [recipe](artifacts/models/navigation/navdp_lrl599_20261124_02/plan.json). |
 
 Qwen job **6968657** has continuation allocations **6968658/6968659** for the
 cluster's 96-hour limit. These resume one run; they are not additional models.
@@ -97,8 +102,8 @@ convolution/linear-attention kernels and sequential microbatches are known
 efficiency concerns; no speed fix has been deployed. The deadline and required
 deliverable have not been recorded. Do not infer quality from low training loss.
 
-NavDP pilot **6988604** must pass real matched RGB-D export, training and measured
-throughput before full job **6988605** starts. The first attempt, **6979983**,
+NavDP pilot **6988604** passed real matched RGB-D export, training and throughput
+measurement on November 24, and full job **6988605** became eligible. The first attempt, **6979983**,
 failed during native import initialization; dependent full job **6979984** was
 cancelled. A PAP-only import-order fix passed a fresh-process sampler/episode
 configuration check. The failed attempt is preserved. Neither attempt has

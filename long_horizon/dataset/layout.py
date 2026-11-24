@@ -50,6 +50,7 @@ def create(store, name, seed=20261124):
         if not path.exists():
             raise FileNotFoundError(path)
         (root / "sources" / label).symlink_to(os.path.relpath(path, root / "sources"), target_is_directory=True)
+    (root / "demos").mkdir()
     for kind in ("live", "induced", "corrections"):
         (root / "episodes" / kind).mkdir(parents=True)
     for area in ("prepared", "models", "recordings"):
@@ -63,6 +64,7 @@ def create(store, name, seed=20261124):
         episodes=dict(live="A* + MolmoBot with privileged teacher", induced="early or offset handoffs, train houses only",
                       corrections="learned-supervisor mistakes, train houses only"),
         prepared=str(store / "artifacts/prepared/long_horizon" / name),
+        pap_decisions=str(store / "artifacts/prepared/navigation_opening/v2_decisions_success270_20261122_02"),
         split_sha256=hashlib.sha256((root / "split.json").read_bytes()).hexdigest()), indent=2) + "\n")
     return root, split
 

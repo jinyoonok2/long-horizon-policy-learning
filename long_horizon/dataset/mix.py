@@ -1,0 +1,102 @@
+"""Combine demonstration and live rows into one frozen training index."""
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+import json
+from pathlib import Path
+import random
+from ..core.contracts import CONTINUE
+from ..tasks import TASKS
+from .build import episode_rows, lines
+
+FOLDER_ARMS = dict(live="live", induced="induced", corrections="corrections")
+
+
+def live_rows(root, task):
+    split = json.loads((root / "split.json").read_text())
+    houses = {h: p for p in ("train", "calibration") for h in split["pap"][p]}
+    rows, report = [], Counter()
+    for kind in FOLDER_ARMS:
+        for folder in sorted((root / "episodes" / kind).glob("*")):
+            status = folder / "status.json"
+            if not status.exists() or json.loads(status.read_text())["state"] != "complete":
+                report[kind + ":technical_or_incomplete"] += 1
+                continue
+            house = json.loads((folder / "receipt.json").read_text())["house"]
+            if house not in houses:
+                raise ValueError("Held-out house in training episodes: " + str(folder))
+            found, dropped = episode_rows(folder, task, houses[house], origin=kind)
+            prefix = folder.relative_to(root) / "inputs"
+            for r in found:
+                r["house"] = f"pap_success270:{house}"
+                for frame in r["inputs"]["observation_history"]:
+                    frame["cameras"] = {k: str(prefix / v) for k, v in frame["cameras"].items()}
+            rows += found
+            report[kind + ":episodes"] += 1
+            report.update({kind + ":dropped:" + k: v for k, v in dropped.items()})
+    return rows, report
+
+
+def choose(rows, caps, continue_cap, seed):
+    """Cap each command, sharing the cap evenly across origins, then episodes."""
+    result = []
+    by = defaultdict(lambda: defaultdict(list))
+    for r in rows:
+        by[r["target"]["command"]][r["origin"]].append(r)
+    for command, origins in sorted(by.items()):
+        budget = continue_cap if command == CONTINUE else caps
+        pools = []
+        for origin, items in sorted(origins.items()):
+            episodes = defaultdict(list)
+            for r in items:
+                episodes[r["episode"]].append(r)
+            rng = random.Random(f"{seed}:{command}:{origin}")
+            for e in episodes.values():
+                rng.shuffle(e)
+            order = sorted(episodes)
+            rng.shuffle(order)
+            # Round-robin over episodes so long runs cannot dominate.
+            pools.append([episodes[e][i] for i in range(max(map(len, episodes.values())))
+                          for e in order if i < len(episodes[e])])
+        pools.sort(key=len)
+        for n, pool in enumerate(pools):
+            take = min(len(pool), budget // (len(pools) - n))
+            result += pool[:take]
+            budget -= take
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--continue-cap", type=int, default=5000)
+    p.add_argument("--command-cap", type=int, default=1500)
+    p.add_argument("--calibration-cap", type=int, default=800)
+    a = p.parse_args()
+    if a.output.exists():
+        raise FileExistsError(a.output)
+    task = TASKS["nav_open_door"]
+    rows, report = live_rows(a.root, task)
+    rows += lines(a.root / "demos/rows.jsonl")
+    parts = {k: [r for r in rows if r["partition"] == k] for k in ("train", "calibration")}
+    if {r["house"] for r in parts["train"]} & {r["house"] for r in parts["calibration"]}:
+        raise ValueError("House overlap")
+    chosen = dict(train=choose(parts["train"], a.command_cap, a.continue_cap, 20261124),
+                  calibration=choose(parts["calibration"], a.calibration_cap // 6, a.calibration_cap // 2, 20261124))
+    a.output.mkdir(parents=True)
+    hashes = {}
+    for name, values in chosen.items():
+        text = "".join(json.dumps(r, allow_nan=False) + "\n" for r in values)
+        (a.output / f"{name}.jsonl").write_text(text)
+        hashes[f"{name}.jsonl"] = hashlib.sha256(text.encode()).hexdigest()
+    manifest = dict(state="ready", task=task.name, root=str(a.root.resolve()), files_sha256=hashes, collection=dict(report),
+                    counts={n: {o: dict(Counter(r["target"]["command"] for r in v if r["origin"] == o))
+                                for o in sorted({r["origin"] for r in v})} for n, v in chosen.items()},
+                    houses={n: len({r["house"] for r in v}) for n, v in chosen.items()})
+    (a.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(json.dumps(manifest, indent=2))
+
+
+if __name__ == "__main__":
+    main()
