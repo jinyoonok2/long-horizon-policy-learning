@@ -1,0 +1,44 @@
+{
+  "architecture_version": 2,
+  "schema": "supervisor_v2_decision",
+  "status": "implemented_untrained_v2_decision_model",
+  "model": {
+    "model": "qwen-supervisor-v2-base",
+    "base_url": "http://127.0.0.1:8012/v1",
+    "max_tokens": 64,
+    "image_max_side": 640,
+    "timeout_seconds": 180.0
+  },
+  "control": {
+    "actions_per_decision": 5,
+    "total_actions": 1400,
+    "navigation_actions": 1000,
+    "opening_actions": 400,
+    "decisions": 300,
+    "history_offsets": [
+      20,
+      10,
+      0
+    ],
+    "command_history": 8
+  },
+  "executors": {
+    "navigate": "existing_astar_action_adapter",
+    "open": "existing_pretrained_molmobot_action_adapter"
+  },
+  "completion_control": "qwen_decisions_on_fixed_action_cadence",
+  "controller_completion_flags_used": false,
+  "scorer": "post_run_only",
+  "safety": "collision_abort_only",
+  "whole_system_observation_only": false,
+  "record_trajectories": true,
+  "v1_adapter_compatible": false,
+  "v2_training_completed": false,
+  "v2_real_rollout_validated": false,
+  "model_assets": {
+    "base_repo": "Qwen/Qwen3.5-9B",
+    "base_revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+    "preparation_receipt": "/bigtemp/xna8aw/part-aware-policy-learning/maintenance/planner_initial_20261121_01/model_preparation.json",
+    "adapter": null
+  }
+}

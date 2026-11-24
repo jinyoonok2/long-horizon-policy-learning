@@ -1,0 +1,65 @@
+{
+  "scope": "Single continuous RB-Y1 navigation-to-door-opening mission",
+  "status": "Short-start chain recorded; collection stopped by user; farther-start geometry preparation in progress",
+  "molmospaces_commit": "685e1b18ff64aa60ab95bf07acb76c5a7b3acd51",
+  "molmobot_commit": "3bdb8fbb976eb662f3d48331bf8ea8809ef38e58",
+  "navigation": {
+    "config": "molmo_spaces.configs.policy_configs:AStarNavToObjPolicyConfig",
+    "information": "Native map/state-assisted navigation; document privileged inputs",
+    "planner": "molmo_spaces.planner.astar_planner:AStarPlanner",
+    "executor": "navigation_opening.native:AStarExecutor",
+    "goal": "Native development episode initial base pose; path followed with bounded relative base commands"
+  },
+  "opening": {
+    "checkpoint": "allenai/MolmoBot-RBY1Multitask",
+    "server_module": "launch_scripts.serve_molmobot_rby1_multitask",
+    "task_type": "door_plus_open",
+    "information": "Native RGB/state/initial reference and handle-point contract"
+  },
+  "planners": [
+    "fixed",
+    "json_callback_llm_or_vlm"
+  ],
+  "skill_set": [
+    "navigate",
+    "open",
+    "verify",
+    "stop"
+  ],
+  "pending": [
+    "Review 3-8 m starts prepared from closed-door free space with full-robot environment-contact samples",
+    "Validate farther-start navigation execution before resuming combined collection",
+    "Observation-based readiness and opening monitor",
+    "Model-specific LLM/VLM callback",
+    "Fixed-start paired evaluation"
+  ],
+  "monitor": {
+    "profile": "framework_state",
+    "observation_only": false,
+    "role": "Explicitly privileged integration baseline; observation-based monitor remains pending"
+  },
+  "development_cases": {
+    "command": "python -m navigation_opening prepare",
+    "role": "Train development / explicitly designated Val evaluation EpisodeSpecs; no new action demonstrations generated",
+    "dataset": "outputs/navigation_opening/datasets/local_v1_20261116_staged",
+    "selected_train_development": 20,
+    "selected_val_evaluation": 20,
+    "metadata_state": "prepared_unvalidated",
+    "pose_label_filter_applied": false
+  },
+  "farther_starts": {
+    "command": "python -m navigation_opening sample-start",
+    "source_split": "train",
+    "path_distance_m": [
+      2,
+      8
+    ],
+    "minimum_straight_line_m": 2,
+    "selection": "Try farther one-metre path-distance bands first, then shorter bands down to 2 m; frozen seed, spatial spread, total 32 candidates, no opening-success filtering",
+    "continuous_collision_certified": false,
+    "collection_restarted": false,
+    "distance_band_m": 1,
+    "maximum_candidates": 32,
+    "global_farthest_guaranteed": false
+  }
+}

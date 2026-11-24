@@ -22,6 +22,7 @@ runs/
 /runs
 training/
 /training
+/artifacts
 checkpoints/
 wandb/
 *.pt
@@ -34,3 +35,6 @@ wandb/
 *.npz
 *.mjb
 *.mp4
+
+# Local maintenance receipts and runtime audits
+/maintenance

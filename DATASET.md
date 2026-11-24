@@ -1,0 +1,186 @@
+# Dataset guide
+
+Updated November 24, 2026. Read [PROJECT_PLAN.md](PROJECT_PLAN.md) for the active
+architecture and experiments. Paths beginning `data/` or `artifacts/` below are
+workspace links into `/bigtemp/xna8aw/part-aware-policy-learning`.
+
+## What each name means
+
+| Name | Contains | Relationship to this project |
+| --- | --- | --- |
+| MolmoSpaces | Simulator code, RB-Y1 robot, house/object assets and task definitions. | Supplies environments. House assets are separate from demonstration recordings. |
+| MolmoBot-Data | Official expert demonstrations: robot state/actions, observations, task metadata and camera videos. | Downloaded source data, not our generated nav → open dataset. |
+| Official MolmoSpaces benchmark | Episode definitions and evaluation starts. | Separate from MolmoBot-Data Val; a definition is not a guaranteed successful trajectory. |
+| LRL nav → open data | Locally generated A* + cuRobo demonstrations in official MolmoSpaces houses. | Read-only source for current Qwen v2 and NavDP preparation. |
+| PAP success270 | Our earlier A* navigation + alignment + replayed MolmoBot opening missions. | Retained comparison dataset; superseded as active Qwen training source. |
+
+An episode is one complete recorded attempt. A training example is one sampled
+observation/history and target within an episode. Hundreds of episodes can yield
+tens of thousands of examples. Package parts (`part0`, `part1`) are release
+shards, not Train/Val splits or evidence of house matching.
+
+## Local inventory
+
+Counts come from trajectory indexes and status receipts, not directory names.
+
+| Data | Local location | Indexed population / role |
+| --- | --- | --- |
+| Official RB-Y1 door Train | `data/molmobot/train/` | 5,173 trajectories from 982 contributing houses; 5,149 have a true released-valid mask. |
+| Official RB-Y1 door Val | `data/molmobot/validation/` | 197 trajectories from 100 contributing houses. Also indexed in the Train bundle's `val_trajectories.jsonl`. |
+| Official RB-Y1 pick | `data/molmobot/pick/` | Train: 592 trajectories / 269 houses, 500 released-valid. Val: 62 / 46 houses; valid-mask status is unknown, not false. |
+| Official RB-Y1 pick-and-place | `data/molmobot/pick_and_place/` | Train: 159 / 95 houses, 146 released-valid. Val: 32 / 26 houses; valid-mask status unknown. |
+| LRL source import | `data/navigation_opening/imported/lrl601_20261122_01/` | All 601 source identities; original 432 Train / 169 development episodes across 51 / 12 houses. |
+| Eligible LRL training source | Same import, selected by prepared manifests | 599 episodes: 431 Train / 168 development, across 50 / 12 houses. |
+| Earlier PAP generated corpus | `data/navigation_opening/curated/success270_20261122_01/` | 270 successful missions: 244 Train / 26 development, one source house each. |
+| All PAP generation outcomes | `data/navigation_opening/provenance/generation400_20261122_01/` | 400 attempts: 270 successes, 66 completed task failures, 39 geometry exclusions, 25 technical errors. |
+| Official benchmark definitions | `artifacts/sources/benchmarks/molmospaces_v2/` | Original catalog and door-opening episode definitions; not the active LRL split. |
+
+The official door download is a local subset of the released data, not the whole
+release. Its status counts 984 processed houses, while only 982 contribute indexed
+trajectories. The 5,004 general-pose and 4,866 early-pose subsets were historical
+pose-label filters; they are not the full source population or a current navigation
+eligibility rule. The bundle records about 55.3 GB of compressed packages; expanded
+HDF5/video storage is separate and aliases/hard links must not be double-counted.
+
+Official Val has already been used in prior PAP pose diagnostics. A local
+house split also does not establish that a pretrained model never saw those
+scenes. Keep these exposure limits distinct from optimizer split separation.
+
+Authoritative inventories: [door Train status](data/molmobot/train/status.json),
+[door Val status](data/molmobot/validation/status.json),
+[pick Train](data/molmobot/pick/train_status.json), [pick Val](data/molmobot/pick/val_status.json),
+[pick-and-place Train](data/molmobot/pick_and_place/train_status.json),
+[pick-and-place Val](data/molmobot/pick_and_place/val_status.json).
+
+## LRL house and demonstration origins
+
+Original recordings live at **`/bigtemp/xna8aw/nav_door/data/final/house/`**.
+PAP references them through the import's `house/` symlink; it does not own or
+modify them. The [source manifest](data/navigation_opening/imported/lrl601_20261122_01/source_manifest.json)
+records every source HDF5/video path, identity, size and checksum.
+
+LRL loaded **`procthor-10k`, scene split `train`**, from MolmoSpaces. Its generation
+campaign covered house indices 0–99, producing 601 retained demonstrations across
+63 houses. A* performed navigation, custom logic handled alignment/handoff, and
+cuRobo generated opening actions. The final recordings were re-rendered at 10 Hz
+with navigation slowed to each trajectory's opening-speed profile.
+
+The scene assets are available through
+`/u/xna8aw/workspace/live-robotics-lab/LRL_project/molmospaces/assets/scenes/procthor-10k-train/`,
+using package version `20251122`. These are provided simulator houses, not houses
+created by LRL and not trajectories downloaded from MolmoBot-Data. LRL's own
+development split is a house split inside that scene Train collection.
+
+Sharing MolmoSpaces does not establish identical scenes across releases. House
+IDs must be qualified by scene family, split, package version and asset/body
+identity. The LRL IDs do not overlap our downloaded door Train IDs; numeric
+comparisons alone cannot prove geometry disjointness or full-release coverage.
+
+Current preparation excludes two source episodes whose native opening success
+precedes the opening-expert handoff: `lrl_0245` (development house 16) and
+`lrl_0608` (Train house 44). They remain in source provenance. House 44 loses its
+only Train episode, explaining the eligible 50-house count. One near-door teacher
+navigation-failure fallback remains explicitly labeled; it was not changed into
+a successful arrival flag. Previously used LRL development is not a fresh Test set.
+
+## Active derived datasets
+
+| Consumer | Preparation and labels | Current artifacts |
+| --- | --- | --- |
+| Qwen v2 supervisor | 54,661 Train / 22,352 development decisions. Every five actions, label the next issued command; add exact switch/finish boundaries and nearby continue negatives. Use only current/past observations and issued-command history. | `artifacts/prepared/navigation_opening/v2_decisions_lrl601_20261122_01/`: `split.json`, `dataset.json`, `train.jsonl`, `development.jsonl`, images and validation receipts. |
+| NavDP navigator | 30,294 Train / 13,001 development navigation examples. Eight RGB history slots, current metric depth, a relative point goal and 24 future local XY/yaw waypoints at 0.5-second intervals. Short tails hold the navigation endpoint. | `artifacts/prepared/navigation_opening/navdp_lrl599_20261124_01/manifest.json`; matched RGB-D/features will be produced under the active NavDP run's `pilot/` or `full/`. |
+
+Outer `final_align` belongs to navigation; internal opening-expert approach,
+reach and grasp belong to opening. After the first opening-expert state, legacy
+interpolated zero/nav tags do not reactivate navigation. Qwen labels stop at first
+recorded opening success. This is recorded teacher-switch imitation, not proof
+that live MolmoBot can open from every labeled handoff.
+
+LRL recordings contain RGB videos, poses and camera calibration but no saved
+depth. NavDP preparation re-renders **matched RGB and metric depth** at recorded
+robot/object/door states, using a declared 224-square head-camera profile. Original
+videos are not combined with unaligned depth. Renderer writes restore states only
+offline; they are not successful live execution. GPU depth validation is pending.
+
+NavDP's first experiment supplies the recorded navigation-end position in the
+current robot frame as its goal. These are assisted training/inference goals;
+estimating them from images remains unfinished. The action target is four times
+the difference of consecutive local waypoints, matching the pinned model's scaling.
+Future poses are labels, not current sensor observations.
+
+## `long_horizon_01` (layout only)
+
+`data/long_horizon/long_horizon_01/` is a separate dataset for the new framework.
+`sources/` holds read-only symlinks to LRL601, PAP success270, its provenance and
+PAP start definitions. `episodes/live`, `induced` and `corrections` are empty
+until collection. `split.json` freezes houses: PAP 340 train / 20 calibration /
+40 development, and LRL 50 / 12. Calibration houses choose thresholds and
+checkpoints. Not every listed PAP house has a usable start file. Induced failures
+and corrections use train houses only. Rows record their `task`. Labels come from
+simulator truth in hindsight; ambiguous moments are dropped. Failed PAP attempts
+cannot supply failure data: their recordings were deleted and they were replays.
+
+## Inputs and privileged information
+
+| Consumer | Input origins |
+| --- | --- |
+| Native MolmoBot opening | Current head/left-wrist/right-wrist RGB, retained initial head RGB, native 22-value robot state, and push/pull text with an initial handle point. The point comes from a simulator mask and is retained, not re-predicted each step. |
+| Qwen v2 | Head history at offsets 20/10/0 actions plus latest wrists, non-base joint observations, public instruction/description and its own issued-command history. No native arrival/success, phase IDs, reward, reference pose or world/base pose enters its packet. |
+| NavDP experiment | Newly rendered RGB-D and the recorded relative approach goal. Ground-truth poses provide offline waypoint targets. Goal perception is not yet implemented. |
+| Retired PAP pose predictor | Current RGB, non-base joints, push/pull type and current multi-view handle points/visibility; targets came from recorded expert grasp poses. Current points were simulator-derived, not predictions by DINOv2 or MolmoBot. |
+
+The native sensor samples visible handle-mask pixels. Baseline point annotations
+and formatted point prompts are the same information in different representations.
+Neither the baseline nor retired predictor directly consumes a full mask. This
+privileged localization must be declared rather than described as learned perception.
+
+## Grasp measures and replay caveat
+
+For the 270 matched original/replayed episodes, measured by first opening success:
+
+| Contact criterion | Original MolmoBot recording | PAP nav + opening replay |
+| --- | ---: | ---: |
+| At least 30 cumulative frames | 267/270 | 258/270 |
+| At least 30 consecutive frames before/by success | 261/270 | 190/270 |
+| Contact at the first success frame | 261/270 | 229/270 |
+| 30 consecutive frames ending at first success | 251/270 | 135/270 |
+
+At 10 Hz, 30 frames represent three seconds. Cumulative frames may be separated
+by contact loss. Even consecutive sampled contact is not a force/slip stability
+certificate or proof of post-opening retention. These replay recordings end at
+first success. The LRL 601 set was filtered using a cumulative grasp criterion;
+an older audit found 558/601 qualified by first success, not continuous grasp for all.
+
+Failed/superseded PAP raw attempts were removed in an earlier storage cleanup,
+while outcomes and metadata were retained. Use the [raw-retention index](data/navigation_opening/provenance/generation400_20261122_01/raw_retention.csv)
+to distinguish attempted episodes from currently available HDF5 payloads. The
+success270 corpus uses hard links, so aliases share bytes and must stay read-only.
+
+## Downloading or extending data
+
+The official source is [allenai/molmobot-data](https://huggingface.co/datasets/allenai/molmobot-data).
+Our existing door source is pinned to revision
+`159a5aecaf2ba73855940ad325b477b27d85da73`; retain revisions and package checksums.
+
+Relevant RB-Y1 families are `DoorOpeningDataGenConfig` (door opening),
+`RBY1OpenDataGenConfig` (general opening), `RBY1PickDataGenConfig`, and
+`RBY1PickAndPlaceDataGenConfig`. Door, pick and pick-and-place subsets are staged;
+general-opening data is not listed as a staged corpus. Metadata catalogs describe
+more data than we downloaded locally.
+
+For another download, choose the robot/task and split first, inspect its package
+catalog, then stage selected HDF5 **and all referenced MP4s** under
+`datasets/molmobot/<task>/`. Record revision, checksums, houses and validity status.
+Stage matching MolmoSpaces scene/robot/object packages separately when replay or
+simulation is needed. Downloaded trajectories are not a substitute for those assets.
+
+Pick/PnP Train downloads prioritized candidate numeric overlap with our door Train
+houses. Their matching scene assets, object placements and chained terminal states
+remain unverified. Same house ID alone does not make `nav → open → nav → pick`
+executable. Return navigation/picking must begin from the actual opened terminal
+state, with an explicit release/retraction policy and new phase labels.
+
+Keep original demonstrations, benchmark definitions, generated mission outcomes,
+prepared model inputs and model outputs in separate folders. Never change the
+frozen split based on model outcomes. Compatibility aliases `interaction_pose_*`
+and `current/` are historical paths; active jobs use explicit manifests.
