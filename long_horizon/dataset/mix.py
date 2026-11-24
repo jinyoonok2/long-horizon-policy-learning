@@ -71,6 +71,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--demos-only", action="store_true", help="ignore live and induced episodes")
     p.add_argument("--continue-cap", type=int, default=5000)
     p.add_argument("--command-cap", type=int, default=1500)
     p.add_argument("--calibration-cap", type=int, default=800)
@@ -78,7 +79,7 @@ def main():
     if a.output.exists():
         raise FileExistsError(a.output)
     task = TASKS["nav_open_door"]
-    rows, report = live_rows(a.root, task)
+    rows, report = ([], Counter(demos_only=1)) if a.demos_only else live_rows(a.root, task)
     for path in sorted((a.root / "demos").glob("*rows.jsonl")):
         rows += lines(path)
     split = json.loads((a.root / "split.json").read_text())
@@ -86,6 +87,11 @@ def main():
             | {f"lrl601:{h}" for h in split["lrl"]["development"]})
     if held & {str(r["house"]) for r in rows}:
         raise ValueError("Held-out development house in training rows")
+    # Some recorded rollout houses only choose checkpoints; they are never trained on.
+    calibration = {f"lrl601:{h}" for h in split["lrl"].get("calibration_rollouts", [])}
+    for r in rows:
+        if r["house"] in calibration:
+            r["partition"] = "calibration"
     parts = {k: [r for r in rows if r["partition"] == k] for k in ("train", "calibration")}
     if {r["house"] for r in parts["train"]} & {r["house"] for r in parts["calibration"]}:
         raise ValueError("House overlap")
