@@ -56,6 +56,9 @@ def label_episode(queries, truth, rules=Rules()):
         if seg["skill"] == "open":
             seg["succeeded"] = any(s["success"] for s in seg["states"])
             seg["progress"] = last_progress(seg["states"], rules)
+        if seg["skill"] == "navigate":
+            # Did this leg arrive anywhere, or was it cut short by a hand-over?
+            seg["arrived"] = key + 1 in segments or any(s["ready"] or s["at_goal"] for s in seg["states"])
     recoveries, seen, labels = 0, set(), []
     for q in queries:
         m, skill = q["meta"], q["meta"]["skill"]
@@ -72,6 +75,8 @@ def label_episode(queries, truth, rules=Rules()):
             elif (state["approach_distance_m"] <= rules.ready_m * scale
                   and state["approach_yaw_error"] <= rules.ready_rad * scale):
                 labels.append((None, "almost_ready"))
+            elif not seg["arrived"]:
+                labels.append((None, "navigation_never_arrived"))
             elif state["at_goal"]:
                 labels.append((None, "stopped_at_wrong_goal"))
             else:

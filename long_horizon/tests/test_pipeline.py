@@ -54,6 +54,14 @@ class MixTests(unittest.TestCase):
         self.assertEqual((count("open", "a"), count("open", "b")), (75, 75))
 
 
+class PerturbationTests(unittest.TestCase):
+    def test_settings_are_stable_and_parse(self):
+        from long_horizon.slurm.queue import perturbation
+        self.assertEqual(perturbation("a", "early", "1"), perturbation("a", "early", "1"))
+        self.assertEqual(perturbation("a", "teacher", "1"), [])
+        self.assertEqual(len(perturbation("a", "offset", "1")), 4)
+
+
 class GateTests(unittest.TestCase):
     def episode(self, recover=0, opens=1, state="complete"):
         result = dict(activations=dict(navigate=1, open=opens, recover=recover), evaluation=dict(recovered_success=False))

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 
@@ -33,6 +34,18 @@ def cases(dataset, partition):
     return found
 
 
+def perturbation(case_id, arm, seed):
+    """Per-episode failure settings, drawn from identity only."""
+    rng = random.Random(f"{seed}:{arm}:{case_id}")
+    if arm == "early":
+        return ["--early-distance", round(rng.uniform(.6, 1.8), 2)]
+    if arm == "offset":
+        sign = lambda: rng.choice((-1, 1))
+        return ["--goal-offset", round(-rng.uniform(.3, .6), 2), round(sign() * rng.uniform(.25, .45), 2),
+                round(sign() * rng.uniform(.4, .8), 2)]
+    return []
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dataset", type=Path, required=True)
@@ -55,7 +68,8 @@ def main():
     checkpoint = store / "artifacts/models/pretrained/molmobot_rby1_multitask"
     episodes = [dict(case_id=c, arm=a.arms[i % len(a.arms)], args=[
         "--case", found[c], "--checkpoint", checkpoint, "--arm", a.arms[i % len(a.arms)],
-        "--output", a.output.resolve() / f"{c}_{a.arms[i % len(a.arms)]}"]) for i, c in enumerate(order)]
+        "--output", a.output.resolve() / f"{c}_{a.arms[i % len(a.arms)]}",
+        *perturbation(c, a.arms[i % len(a.arms)], a.seed)]) for i, c in enumerate(order)]
     a.run.mkdir(parents=True)
     (a.run / "logs").mkdir()
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "tests")

@@ -18,7 +18,7 @@ class ScriptedSupervisor:
 class DoorTeacher:
     """Privileged door-task supervisor for data collection and the fixed baseline.
 
-    `monitor()` returns simulator truth: dict(ready, success, at_goal, handle_distance_m).
+    `monitor()` returns simulator truth: dict(ready, success, at_goal, approach_distance_m, recovered).
     Never report its results as learned performance.
     """
     model_called, privileged = False, True
@@ -46,7 +46,7 @@ class DoorTeacher:
         if skill == "navigate":
             # Induced failures apply to the first attempt; retries are clean.
             if self.first_opening and self.early_distance_m is not None:
-                if state["handle_distance_m"] <= self.early_distance_m:
+                if state["approach_distance_m"] <= self.early_distance_m:
                     return Decision("open")
             ready = state["ready"] or (self.accept_goal and self.first_opening and state["at_goal"])
             # Waiting a few queries yields several genuine handoff observations.
