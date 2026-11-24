@@ -1,0 +1,62 @@
+"""Non-learned supervisors: fixtures, privileged teacher, and simple baselines."""
+from ..core.contracts import CONTINUE, FINISH, IDLE, STOP, Decision
+
+
+class ScriptedSupervisor:
+    """Replays a command list; for interface tests only."""
+    profile, model_called, privileged = "scripted_fixture", False, False
+
+    def __init__(self, commands):
+        self.commands = iter(commands)
+        self.packets = []
+
+    def choose(self, packet):
+        self.packets.append(packet)
+        return Decision(next(self.commands))
+
+
+class DoorTeacher:
+    """Privileged door-task supervisor for data collection and the fixed baseline.
+
+    `monitor()` returns simulator truth: dict(ready, success, at_goal, handle_distance_m).
+    Never report its results as learned performance.
+    """
+    model_called, privileged = False, True
+
+    def __init__(self, monitor, *, opening_actions=400, recoveries=2, dwell=3,
+                 early_distance_m=None, accept_goal=False, profile="door_teacher"):
+        self.monitor, self.profile = monitor, profile
+        self.opening_queries, self.recoveries, self.dwell = opening_actions // 5, recoveries, dwell
+        self.early_distance_m, self.accept_goal = early_distance_m, accept_goal
+        self.skill, self.queries, self.hold, self.recovered = IDLE, 0, 0, 0
+        self.first_opening = True
+
+    def choose(self, packet):
+        skill = packet["current_skill"]
+        if skill != self.skill:
+            if skill == "recover":
+                self.recovered += 1
+            if skill == "open":
+                self.first_opening = False
+            self.skill, self.queries, self.hold = skill, 0, 0
+        self.queries += 1
+        state = self.monitor()
+        if skill == IDLE:
+            return Decision("navigate")
+        if skill == "navigate":
+            # Induced failures apply to the first attempt; retries are clean.
+            if self.first_opening and self.early_distance_m is not None:
+                if state["handle_distance_m"] <= self.early_distance_m:
+                    return Decision("open")
+            ready = state["ready"] or (self.accept_goal and self.first_opening and state["at_goal"])
+            # Waiting a few queries yields several genuine handoff observations.
+            self.hold = self.hold + 1 if ready else 0
+            return Decision("open" if self.hold > self.dwell else CONTINUE)
+        if skill == "open":
+            self.hold = self.hold + 1 if state["success"] else 0
+            if self.hold:
+                return Decision(FINISH if self.hold > self.dwell else CONTINUE)
+            if self.queries <= self.opening_queries:
+                return Decision(CONTINUE)
+            return Decision("recover" if self.recovered < self.recoveries else STOP)
+        return Decision("navigate" if state["recovered"] else CONTINUE)
