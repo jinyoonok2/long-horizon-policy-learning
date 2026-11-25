@@ -37,10 +37,13 @@ def decide(stage, values):
         return ok, dict(technical=len(technical), reached_opening=reached, required="0 technical, at least 3 reaching opening")
     recovered = [v for v in done if used(v, "recover") > 0]
     returned = [v for v in recovered if used(v, "open") >= 2]
-    ok = len(recovered) >= 10 and len(returned) * 2 >= len(recovered) and len(technical) * 5 <= len(values)
-    return ok, dict(technical=len(technical), recover_used=len(recovered), returned_to_opening=len(returned),
+    offset = [v for v in done if v["arm"] == "offset"]
+    arrived = [v for v in offset if used(v, "open") > 0]
+    ok = (len(recovered) >= 10 and len(returned) * 2 >= len(recovered) and len(technical) * 5 <= len(values)
+          and len(arrived) * 3 >= len(offset) * 2)
+    return ok, dict(offset=len(offset), offset_reached_opening=len(arrived), technical=len(technical), recover_used=len(recovered), returned_to_opening=len(returned),
                     opened_after_recovery=sum(bool(v["result"]["evaluation"]["recovered_success"]) for v in recovered),
-                    required="at least 10 recoveries, half returning to opening, at most 20% technical")
+                    required="at least 10 recoveries, half returning to opening, two thirds of offset episodes reaching opening, at most 20% technical")
 
 
 def main():
