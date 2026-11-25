@@ -5,7 +5,7 @@ simulated clearance before backing up. It holds still once finished; the
 supervisor decides what follows.
 """
 import numpy as np
-from .clearance import target_free
+from .clearance import clear, target_free
 
 GRIPPER_OPEN = -100.  # same clipped command the pinned opening expert uses
 DIRECTIONS = (0., .5, -.5, 1., -1.)          # rad around straight back
@@ -22,6 +22,13 @@ def choose_retreat(pose, free):
             steps = np.arange(STEP, distance + 1e-9, STEP)
             if all(free(np.r_[pose[:2] + unit * s, pose[2]]) for s in steps):
                 return np.r_[pose[:2] + unit * distance, pose[2]]
+    if not free(pose):
+        # Pressed against something: take the shortest move that ends clear, in any direction.
+        for distance in sorted(DISTANCES):
+            for angle in pose[2] + np.pi + np.arange(12) * np.pi / 6:
+                goal = np.r_[pose[:2] + distance * np.array([np.cos(angle), np.sin(angle)]), pose[2]]
+                if clear(pose, [goal], free):
+                    return goal
     return None
 
 

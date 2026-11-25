@@ -127,12 +127,15 @@ def run_case(case_path, checkpoint, output, make_supervisor, *, target_descripti
             recorder.state(counter["actions"], skill, value, physics_identity(sim)[:3])
 
         def advance(action, skill):
+            recorder.command(counter["actions"], skill, action)
             observations, _, terminated, truncated, _ = sim.step(action)
             counter["actions"] += 1
             record(skill)
+            recorder.observe(observations[0], physics_identity(sim)[3])
             return StepResult(observations[0], bool(any(terminated)), bool(any(truncated)))
 
         record("idle")
+        recorder.observe(observation, physics_identity(sim)[3])
         save(output / "status.json", dict(state="running"))
         result = run(TASK, Goal(case["instruction"], target_description), observation, supervisor,
                      dict(factories, navigate=navigate), advance,
