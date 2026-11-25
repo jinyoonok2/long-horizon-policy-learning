@@ -1,5 +1,5 @@
 """Prepare frozen navigation features, measure throughput, then fine-tune NavDP."""
-import argparse, json, os, random, time
+import argparse, json, os, random, shutil, time
 from pathlib import Path
 import h5py, numpy as np, torch
 from .data import decode,targets,sha256
@@ -9,6 +9,17 @@ def save(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     temporary=path.with_suffix(path.suffix+'.tmp')
     temporary.write_text(json.dumps(value,indent=2)+'\n');temporary.replace(path)
+
+def reuse(source,manifest,output):
+    """Copy finished case features from an earlier attempt; `prepare` rechecks each identity."""
+    source,output=Path(source),Path(output);output.mkdir(parents=True,exist_ok=False)
+    copied=[]
+    for case in manifest['cases']:
+        path=source/(case['case_id']+'.h5')
+        if path.exists():
+            shutil.copyfile(path,output/path.name);copied.append(dict(case_id=case['case_id'],sha256=sha256(path)))
+    save(output/'reused.json',dict(source=str(source),cases=copied))
+    return len(copied)
 
 def prepare(model,manifest,output):
     from .render import frames
@@ -33,11 +44,10 @@ def prepare(model,manifest,output):
             except Exception as error:
                 # Matched by name: importing the task package here breaks native import order.
                 if type(error).__name__!='HouseInvalidForTask':raise
-                # Only an uncompilable scene may be skipped; every skip is recorded.
+                # Finish the other cases so they can be reused, then refuse to train.
                 skipped.append(dict(case_id=case['case_id'],house=case['house'],partition=case['partition'],
                     samples=case['samples'],error=str(error)[:400]))
                 save(output/'skipped_scenes.json',skipped)
-                if len(skipped)>max(5,.05*len(manifest['cases'])):raise RuntimeError('Too many uncompilable scenes')
                 print(json.dumps(dict(case=case['case_id'],skipped='uncompilable_scene')),flush=True)
                 continue
             memories=[]
@@ -63,8 +73,9 @@ def prepare(model,manifest,output):
         records.append(dict(case_id=case['case_id'],house=case['house'],partition=case['partition'],path=str(path),samples=count))
         save(output/'status.json',dict(state='preparing',cases_complete=number+1,cases_total=len(manifest['cases']),elapsed_seconds=time.perf_counter()-began))
         print(json.dumps(dict(case=case['case_id'],prepared=number+1,total=len(manifest['cases']))),flush=True)
+    if skipped:raise RuntimeError(f'{len(skipped)} cases have uncompilable scenes; see skipped_scenes.json')
     save(output/'records.json',records)
-    save(output/'status.json',dict(state='ready',records=len(records),skipped_scenes=len(skipped),
+    save(output/'status.json',dict(state='ready',records=len(records),skipped_scenes=0,
         samples={split:sum(r['samples'] for r in records if r['partition']==split) for split in manifest['samples']},elapsed_seconds=time.perf_counter()-began))
     return records
 
@@ -134,6 +145,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--manifest',type=Path,required=True);p.add_argument('--model-root',type=Path,required=True)
     p.add_argument('--output',type=Path,required=True);p.add_argument('--pilot',action='store_true')
+    p.add_argument('--pilot-houses',type=int,nargs='*',help='pilot on one case from each of these houses')
+    p.add_argument('--reuse-features',type=Path)
     args=p.parse_args();args.output.mkdir(parents=True,exist_ok=False)
     if not torch.cuda.is_available():raise RuntimeError('An allocated CUDA GPU is required')
     from ..native import select_allocated_egl_device
@@ -143,7 +156,9 @@ def main():
     if data['source_sha256']!=sha256(data['source_manifest']):raise ValueError('Source corpus manifest changed')
     if args.pilot:
         chosen=[]
-        for split,count in [('train',3),('development',2)]:
+        for house in args.pilot_houses or []:
+            chosen.append(next(c for c in data['cases'] if c['house']==house))
+        for split,count in ([] if chosen else [('train',3),('development',2)]):
             seen=set()
             for case in data['cases']:
                 if case['partition']==split and case['house'] not in seen:
@@ -156,6 +171,8 @@ def main():
         sensor_profile='rerendered 224-square recorded head mount; BGR/255 and metric depth 0.1-5m',
         goal_assistance='recorded final navigation position; not perception-derived at inference'))
     model,report=load(args.model_root,'cuda:0');save(args.output/'model_compatibility.json',report)
+    if args.reuse_features:
+        print(json.dumps(dict(reused=reuse(args.reuse_features,data,args.output/'features'))),flush=True)
     records=prepare(model,data,args.output/'features')
     train(model,records,args.output/'training',epochs=2)
 

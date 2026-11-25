@@ -39,6 +39,21 @@ def live_rows(root, task):
     return rows, report
 
 
+def limit_per_episode(rows, limit, commands):
+    """Keep at most `limit` rows per episode and command, spread evenly over time."""
+    groups, kept = defaultdict(list), []
+    for r in rows:
+        if r["target"]["command"] in commands:
+            groups[r["origin"], r["episode"], r["target"]["command"]].append(r)
+        else:
+            kept.append(r)
+    for key in sorted(groups):
+        g = sorted(groups[key], key=lambda r: r["query"])
+        n = min(limit, len(g))
+        kept += [g[round(i * (len(g) - 1) / max(1, n - 1))] for i in range(n)]
+    return kept
+
+
 def choose(rows, caps, continue_cap, seed):
     """Cap each command, sharing the cap evenly across origins, then episodes."""
     result = []
@@ -93,9 +108,12 @@ def main():
     p.add_argument("--command-cap", type=int, default=1500)
     p.add_argument("--calibration-cap", type=int, default=800)
     p.add_argument("--opening-only-share", type=float, help="maximum training share of opening-only recordings")
+    p.add_argument("--episode-limit", type=int, help="maximum recover or stop rows per episode")
     a = p.parse_args()
     if a.opening_only_share is not None and not 0 < a.opening_only_share < 1:
         raise ValueError("Opening-only share must be between 0 and 1")
+    if a.episode_limit is not None and a.episode_limit < 1:
+        raise ValueError("Episode limit must be positive")
     if a.output.exists():
         raise FileExistsError(a.output)
     task = TASKS["nav_open_door"]
@@ -115,6 +133,8 @@ def main():
     parts = {k: [r for r in rows if r["partition"] == k] for k in ("train", "calibration")}
     if {r["house"] for r in parts["train"]} & {r["house"] for r in parts["calibration"]}:
         raise ValueError("House overlap")
+    if a.episode_limit is not None:
+        parts = {k: limit_per_episode(v, a.episode_limit, ("recover", "stop")) for k, v in parts.items()}
     chosen = dict(train=choose(parts["train"], a.command_cap, a.continue_cap, 20261124),
                   calibration=choose(parts["calibration"], a.calibration_cap // 6, a.calibration_cap // 2, 20261124))
     if a.opening_only_share is not None:
@@ -128,7 +148,8 @@ def main():
     manifest = dict(state="ready", task=task.name, root=str(a.root.resolve()), files_sha256=hashes, collection=dict(report),
                     counts={n: {o: dict(Counter(r["target"]["command"] for r in v if r["origin"] == o))
                                 for o in sorted({r["origin"] for r in v})} for n, v in chosen.items()},
-                    houses={n: len({r["house"] for r in v}) for n, v in chosen.items()})
+                    houses={n: len({r["house"] for r in v}) for n, v in chosen.items()},
+                    options=dict(episode_limit=a.episode_limit, opening_only_share=a.opening_only_share))
     (a.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest, indent=2))
 
