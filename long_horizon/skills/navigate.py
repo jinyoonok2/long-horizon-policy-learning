@@ -1,7 +1,27 @@
 """A* navigation. NavDP later implements the same three methods."""
 import numpy as np
+from .clearance import clear, target_free
 
 DIRECT_RANGE_M = 1.0
+ENTRY_RANGE_M = .8     # farthest clear straight move onto the planner grid
+GOAL_SNAP_M = .15
+
+
+def entry_path(current, path, yaw, free):
+    """Prepend a checked move from an off-grid pose to the planned path."""
+    gap = np.linalg.norm(path[0] - current[:2])
+    if gap <= GOAL_SNAP_M:
+        return path
+    entry = np.r_[path[0], yaw]
+    if gap <= ENTRY_RANGE_M:
+        if clear(current, [entry], free):
+            return path
+        for distance in (.15, .3, .45, .6):
+            for angle in np.arange(12) * np.pi / 6:
+                via = np.r_[current[:2] + distance * np.array([np.cos(angle), np.sin(angle)]), yaw]
+                if clear(current, [via, entry], free):
+                    return np.vstack([via[:2], path])
+    raise RuntimeError("No clear move onto the native A* grid")
 
 
 class AStarNavigation:
@@ -21,14 +41,35 @@ class AStarNavigation:
                 and abs(angle_delta(poses[0, 2], current[2])) <= 1e-3):
             poses[-1] = self.approach
             self.mode, self.follower = "frozen_route", PosePathFollower(poses)
-        elif np.linalg.norm(current[:2] - self.approach[:2]) <= DIRECT_RANGE_M:
+            return
+        free = target_free(self.task, self.target)
+        near = np.linalg.norm(current[:2] - self.approach[:2]) <= DIRECT_RANGE_M
+        if near and clear(current, [self.approach], free):
             # Recovery backs away along a straight line, so return along one.
             self.mode = "direct"
-        else:
-            executor = AStarExecutor(self.task, self.target, self.approach, planner=self.cache.get("planner"))
-            executor.activate(self.target)
-            self.cache["planner"] = executor.planner
-            self.mode, self.executor = "replanned", executor
+            return
+        try:
+            self._replan(current, free)
+        except (RuntimeError, ValueError):
+            # Nearby with no map route: the straight line is still the best known move.
+            if not near:
+                raise
+            self.mode = "direct_unchecked"
+
+    def _replan(self, current, free):
+        from navigation_opening.native import AStarExecutor
+        executor = AStarExecutor(self.task, self.target, self.approach, planner=self.cache.get("planner"))
+        self.cache["planner"] = executor.planner
+        view = self.task.env.robots[0].robot_view
+        path = executor.planner.motion_plan(np.r_[self.approach[:2], 0.], view)
+        path = None if path is None else np.asarray(path, dtype=float)
+        if path is None or path.ndim != 2 or path.shape[1] != 2 or not len(path) or not np.isfinite(path).all():
+            raise RuntimeError("Native A* found no valid path")
+        if np.linalg.norm(path[-1] - self.approach[:2]) > GOAL_SNAP_M:
+            raise RuntimeError("Native A* snapped too far from the requested approach pose")
+        # The planner starts on its free grid; first move onto it when parked off it.
+        executor.path, executor.waypoint = entry_path(current, path, self.approach[2], free), 0
+        self.mode, self.executor = "replanned", executor
 
     def action(self, observation):
         from navigation_opening.native import base_xyyaw, relative_base_action

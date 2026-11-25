@@ -5,6 +5,7 @@ simulated clearance before backing up. It holds still once finished; the
 supervisor decides what follows.
 """
 import numpy as np
+from .clearance import target_free
 
 GRIPPER_OPEN = -100.  # same clipped command the pinned opening expert uses
 DIRECTIONS = (0., .5, -.5, 1., -1.)          # rad around straight back
@@ -37,26 +38,8 @@ class ReleaseRetreatHome:
         from navigation_opening.native import base_xyyaw
         return base_xyyaw(self.task)
 
-    def _clearance(self):
-        from navigation_opening.start_sampling import collision_probe
-        probe, model = collision_probe(self.task), self.task.env.mj_model
-
-        def under_target(name):
-            body = model.body(name).id
-            while body > 0:
-                if (model.body(body).name or "") == self.target:
-                    return True
-                body = int(model.body_parentid[body])
-            return False
-
-        def free(pose):
-            # Touching the target door is expected while letting go of it.
-            return probe(pose) or bool(probe.last_contacts) and all(
-                under_target(c["obstacle_body"]) for c in probe.last_contacts)
-        return free
-
     def activate(self, observation):
-        self.goal = choose_retreat(self._pose(), self._clearance())
+        self.goal = choose_retreat(self._pose(), target_free(self.task, self.target))
         self.phase, self.count = "release", 0
 
     def _advance(self, phase):

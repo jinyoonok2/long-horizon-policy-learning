@@ -5,10 +5,11 @@ import hashlib
 import json
 from pathlib import Path
 import random
-from ..core.contracts import CONTINUE
+from ..core.contracts import CONTINUE, FINISH
 from ..tasks import TASKS
 from .build import episode_rows, lines
 
+OPENING_ONLY = ("lrl_rollouts", "molmobot_demos")
 FOLDER_ARMS = dict(live="live", induced="induced", corrections="corrections")
 
 
@@ -67,6 +68,22 @@ def choose(rows, caps, continue_cap, seed):
     return result
 
 
+def limit_opening_only(rows, share):
+    """Trim opening-only continue/finish rows to `share` of the mix; failures are always kept."""
+    other = [r for r in rows if r["origin"] not in OPENING_ONLY]
+    kept = [r for r in rows if r["origin"] in OPENING_ONLY and r["target"]["command"] not in (CONTINUE, FINISH)]
+    pool = [r for r in rows if r["origin"] in OPENING_ONLY and r["target"]["command"] in (CONTINUE, FINISH)]
+    room = max(0, int(len(other) * share / (1 - share)) - len(kept))
+    if len(pool) <= room:
+        return rows
+    # Keep the command balance; rows arrive round-robin by episode, so a prefix stays diverse.
+    groups = defaultdict(list)
+    for r in pool:
+        groups[r["origin"], r["target"]["command"]].append(r)
+    trimmed = [r for _, g in sorted(groups.items()) for r in g[:room * len(g) // len(pool)]]
+    return other + kept + trimmed
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", type=Path, required=True)
@@ -75,7 +92,10 @@ def main():
     p.add_argument("--continue-cap", type=int, default=5000)
     p.add_argument("--command-cap", type=int, default=1500)
     p.add_argument("--calibration-cap", type=int, default=800)
+    p.add_argument("--opening-only-share", type=float, help="maximum training share of opening-only recordings")
     a = p.parse_args()
+    if a.opening_only_share is not None and not 0 < a.opening_only_share < 1:
+        raise ValueError("Opening-only share must be between 0 and 1")
     if a.output.exists():
         raise FileExistsError(a.output)
     task = TASKS["nav_open_door"]
@@ -97,6 +117,8 @@ def main():
         raise ValueError("House overlap")
     chosen = dict(train=choose(parts["train"], a.command_cap, a.continue_cap, 20261124),
                   calibration=choose(parts["calibration"], a.calibration_cap // 6, a.calibration_cap // 2, 20261124))
+    if a.opening_only_share is not None:
+        chosen["train"] = limit_opening_only(chosen["train"], a.opening_only_share)
     a.output.mkdir(parents=True)
     hashes = {}
     for name, values in chosen.items():

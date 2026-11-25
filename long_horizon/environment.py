@@ -10,6 +10,7 @@ from .core.runtime import run
 from .dataset.recorder import EpisodeRecorder, plain
 from .evaluation.score import score
 from .skills import door_factories
+from .skills.clearance import choose_offset, target_free
 from .tasks.nav_open_door import TASK
 
 READY_M, READY_RAD = .08, .12
@@ -88,15 +89,15 @@ def run_case(case_path, checkpoint, output, make_supervisor, *, target_descripti
         home = {k: np.asarray(view.get_move_group(k).joint_pos, dtype=float).copy()
                 for k in ("left_arm", "right_arm", "torso")}
         approach = np.asarray(case["approach_pose"], dtype=float)
-        goal = None
-        if goal_offset is not None:
-            forward, lateral, yaw = goal_offset
-            c, s = np.cos(approach[2]), np.sin(approach[2])
-            goal = approach + np.array([c * forward - s * lateral, s * forward + c * lateral, yaw])
-        truth = DoorTruth(sim, case, home, goal)
         route = None
         if "navigation_plan" in case:
             route = json.loads((Path(case_path).resolve().parent / case["navigation_plan"]["path"]).read_text())
+        goal = applied_offset = None
+        if goal_offset is not None:
+            # None means no clear wrong parking pose exists: the episode runs unperturbed.
+            before = np.asarray(route["pose_waypoints"][-2], dtype=float) if route else None
+            goal, applied_offset = choose_offset(approach, goal_offset, target_free(sim, case["target"]), before)
+        truth = DoorTruth(sim, case, home, goal)
         # The offset applies to the first navigation only; a retry is clean.
         factories = door_factories(sim, case, checkpoint, home, route)
         offset_factories = door_factories(sim, case, checkpoint, home, route, approach=goal)
@@ -110,6 +111,7 @@ def run_case(case_path, checkpoint, output, make_supervisor, *, target_descripti
         supervisor = make_supervisor(truth.read)
         receipt = dict(task=TASK.name, label=label, case_path=str(Path(case_path).resolve()), case_sha256=digest(case_path),
                        house=case["house_index"], instruction=case["instruction"], goal_offset=goal_offset,
+                       applied_offset=applied_offset,
                        supervisor=supervisor.profile, model_called=supervisor.model_called,
                        privileged_supervisor=bool(supervisor.privileged), device=device, checkpoint=str(checkpoint),
                        navigation="assisted A* (map and pose)", opening="pretrained MolmoBot, simulator-derived point",
