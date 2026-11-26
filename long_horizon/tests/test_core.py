@@ -5,7 +5,7 @@ from long_horizon.core.contracts import Decision, Goal, InvalidDecision, SkillSp
 from long_horizon.core.packet import CAMERAS, JOINTS, SCHEMA, validate
 from long_horizon.core.runtime import run
 from long_horizon.supervisor.prompt import messages
-from long_horizon.supervisor.scripted import DoorTeacher, ScriptedSupervisor
+from long_horizon.supervisor.scripted import DoorTeacher, FixedSchedule, ScriptedSupervisor
 from long_horizon.tasks.nav_open_door import TASK
 
 GOAL = Goal("Push the door open", "the door")
@@ -147,6 +147,28 @@ class TeacherTests(unittest.TestCase):
         self.assertEqual(result["activations"], dict(navigate=2, open=2, recover=1))
         self.assertTrue(result["ground_truth_used_for_control"])
 
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_schedule_opens_on_arrival_then_finishes_blind(self):
+        world = dict(skill="idle", n=0)
+        reads = []
+        class Truth(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return dict.__getitem__(self, key)
+        def monitor():
+            return Truth(ready=world["skill"] == "navigate" and world["n"] > 20, success=False)
+        class Skill(Fake):
+            def activate(self, obs): world["skill"], world["n"] = self.name, 0
+            def action(self, obs):
+                world["n"] += 1
+                return {"a": 1}
+        result = run(TASK, GOAL, observation(), FixedSchedule(monitor, opening_actions=50),
+                     {s.name: (lambda n=s.name: Skill([], n)) for s in TASK.skills}, lambda a, s: StepResult(observation()))
+        self.assertEqual(result["status"], "claimed_complete")
+        self.assertEqual(result["activations"], dict(navigate=1, open=1, recover=0))
+        self.assertEqual(set(reads), {"ready"})
 
 if __name__ == "__main__":
     unittest.main()

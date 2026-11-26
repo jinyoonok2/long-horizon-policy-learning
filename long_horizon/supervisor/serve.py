@@ -11,6 +11,8 @@ import time
 from PIL import Image
 from ..core.packet import SCHEMA
 from ..tasks import TASKS
+from ..core.contracts import Decision
+from .choice import choose
 from .prompt import system
 
 
@@ -50,6 +52,8 @@ def main():
     p.add_argument("--model-preparation", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--adapter", type=Path)
+    p.add_argument("--decision", choices=("constrained", "generate"), default="constrained",
+                   help="constrained scores each command after the shared answer prefix")
     a = p.parse_args()
     os.environ["HF_DEACTIVATE_ASYNC_LOAD"] = "1"
     import torch
@@ -76,16 +80,22 @@ def main():
                                                add_generation_prompt=True, enable_thinking=False,
                                                return_dict=True, return_tensors="pt").to(model.device)
         began = time.perf_counter()
-        with torch.inference_mode():
-            out = model.generate(**inputs, max_new_tokens=32, do_sample=False, use_cache=True)
-        tokens = out[0, inputs["input_ids"].shape[1]:]
-        stops = {processor.tokenizer.eos_token_id}
-        eos = model.generation_config.eos_token_id
-        stops |= set(eos) if isinstance(eos, (list, tuple)) else {eos}
-        text = processor.tokenizer.decode(tokens, skip_special_tokens=True).strip()
-        reason = "stop" if len(tokens) and int(tokens[-1]) in stops else "length"
+        scores = None
+        if a.decision == "constrained":
+            command, scores = choose(model, inputs, processor.tokenizer, task)
+            text, reason = Decision(command).answer(), "stop"
+        else:
+            with torch.inference_mode():
+                out = model.generate(**inputs, max_new_tokens=32, do_sample=False, use_cache=True)
+            tokens = out[0, inputs["input_ids"].shape[1]:]
+            stops = {processor.tokenizer.eos_token_id}
+            eos = model.generation_config.eos_token_id
+            stops |= set(eos) if isinstance(eos, (list, tuple)) else {eos}
+            text = processor.tokenizer.decode(tokens, skip_special_tokens=True).strip()
+            reason = "stop" if len(tokens) and int(tokens[-1]) in stops else "length"
         with (a.output / "calls.jsonl").open("a") as stream:
-            stream.write(json.dumps(dict(text=text, finish_reason=reason, seconds=time.perf_counter() - began)) + "\n")
+            stream.write(json.dumps(dict(text=text, finish_reason=reason, scores=scores,
+                                         seconds=time.perf_counter() - began)) + "\n")
         return dict(model=name, choices=[dict(index=0, finish_reason=reason, message=dict(role="assistant", content=text))])
 
     class Handler(BaseHTTPRequestHandler):
@@ -108,7 +118,8 @@ def main():
             self.wfile.write(body)
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
-    (a.output / "ready.json").write_text(json.dumps(dict(port=server.server_port, model=name)) + "\n")
+    (a.output / "ready.json").write_text(json.dumps(dict(port=server.server_port, model=name, decision=a.decision,
+                                                     adapter=str(a.adapter) if a.adapter else None)) + "\n")
     server.serve_forever()
 
 

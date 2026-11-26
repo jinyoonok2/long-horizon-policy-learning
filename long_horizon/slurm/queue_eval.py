@@ -1,0 +1,127 @@
+"""Freeze source and submit live evaluation episodes for one supervisor arm.
+
+Each array task runs a chunk of starts on one GPU. Qwen arms start a localhost
+model server inside the same job, so the base model and an adapter are served
+the same way and differ only in the adapter.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from .queue import cases
+
+WORKER = r'''#!/usr/bin/env bash
+set -uo pipefail
+ulimit -c 0
+source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+module load cuda/12.8.1 gcc/12.4.0
+export PYTHONPATH="$LH_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces" PYTHONUNBUFFERED=1
+cd "$LH_RUN/source"
+T=$SLURM_ARRAY_TASK_ID
+extra=()
+if [[ -n "${LH_PREP:-}" ]]; then
+  S="$LH_RUN/servers/${SLURM_ARRAY_JOB_ID}_$T"
+  PYTHONPATH="$LH_RUN/source${LH_EXTRA_PATH:+:$LH_EXTRA_PATH}" TRANSFORMERS_OFFLINE=1 HF_HUB_OFFLINE=1 \
+    "$PART_POLICY_STORE/envs/planner-vlm-20261121/bin/python" -u -m long_horizon.supervisor.serve \
+    --model-preparation "$LH_PREP" ${LH_ADAPTER:+--adapter "$LH_ADAPTER"} --output "$S" > "$S.log" 2>&1 &
+  server=$!
+  trap 'kill $server 2>/dev/null' EXIT
+  for i in $(seq 1200); do
+    [[ -s "$S/ready.json" ]] && break
+    kill -0 $server 2>/dev/null || { echo "model server exited"; exit 1; }
+    sleep 1
+  done
+  [[ -s "$S/ready.json" ]] || { echo "model server not ready"; exit 1; }
+  read -r port name < <("$PART_PYTHON" -c 'import json,sys;r=json.load(open(sys.argv[1]));print(r["port"],r["model"])' "$S/ready.json")
+  extra=(--model "$name" --base-url "http://127.0.0.1:$port/v1")
+fi
+count=$("$PART_PYTHON" -c 'import json,os;print(len(json.load(open(os.environ["LH_RUN"]+"/plan.json"))["chunks"][int(os.environ["SLURM_ARRAY_TASK_ID"])]))')
+failed=0
+for ((e=0; e<count; e++)); do
+  mapfile -t args < <("$PART_PYTHON" -c 'import json,os,sys;r=json.load(open(os.environ["LH_RUN"]+"/plan.json"));print("\n".join(r["episodes"][r["chunks"][int(os.environ["SLURM_ARRAY_TASK_ID"])][int(sys.argv[1])]]["args"]))' "$e")
+  out="${args[-1]}"
+  if [[ -s "$out/status.json" ]]; then echo "exists: $out"; continue; fi
+  "$PART_PYTHON" -u -m long_horizon run "${args[@]}" "${extra[@]}" || failed=$((failed+1))
+done
+echo "episodes with a nonzero exit: $failed"
+'''
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--dataset", type=Path, required=True)
+    p.add_argument("--run", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True, help="folder that receives one subfolder per episode")
+    p.add_argument("--partition", choices=("calibration", "development"), default="development")
+    p.add_argument("--arm", choices=("schedule", "teacher", "qwen"), required=True)
+    p.add_argument("--label", required=True, help="arm name in results, e.g. qwen4b_base")
+    p.add_argument("--starts", type=int, required=True)
+    p.add_argument("--seed", default="20261126")
+    p.add_argument("--model-preparation", type=Path)
+    p.add_argument("--adapter", type=Path)
+    p.add_argument("--extra-path", type=Path)
+    p.add_argument("--chunk", type=int, default=4)
+    p.add_argument("--concurrent", type=int, default=10)
+    p.add_argument("--time", default="06:00:00")
+    p.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb")
+    p.add_argument("--mem", default="64G")
+    p.add_argument("--dependency")
+    p.add_argument("--submit", action="store_true")
+    a = p.parse_args()
+    if (a.arm == "qwen") != bool(a.model_preparation):
+        raise SystemExit("A model is required for, and only for, the qwen arm")
+    root = Path(__file__).resolve().parents[2]
+    store = Path(os.environ["PART_POLICY_STORE"])
+    found = cases(a.dataset, a.partition)
+    # The same seed gives every arm the same starts in the same order.
+    order = sorted(found, key=lambda c: hashlib.sha256(f"{a.seed}:{c}".encode()).hexdigest())[:a.starts]
+    checkpoint = store / "artifacts/models/pretrained/molmobot_rby1_multitask"
+    episodes = [dict(case_id=c, args=list(map(str, ["--case", found[c], "--checkpoint", checkpoint, "--arm", a.arm,
+                                                     "--output", a.output.resolve() / f"{c}_{a.label}"])))
+                for c in order]
+    chunks = [list(range(i, min(i + a.chunk, len(episodes)))) for i in range(0, len(episodes), a.chunk)]
+    a.run.mkdir(parents=True)
+    (a.run / "logs").mkdir()
+    (a.run / "servers").mkdir()
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "tests")
+    for package in ("long_horizon", "navigation_opening"):
+        shutil.copytree(root / package, a.run / "source" / package, ignore=ignore)
+    (a.run / "worker.sh").write_text(WORKER)
+    model = None
+    if a.model_preparation:
+        ready = json.loads(a.model_preparation.read_text())
+        model = dict(repo=ready["repo"], revision=ready["revision"], preparation=str(a.model_preparation.resolve()),
+                     adapter=str(a.adapter.resolve()) if a.adapter else None,
+                     extra_path=str(a.extra_path.resolve()) if a.extra_path else None)
+    plan = dict(purpose="live evaluation", partition=a.partition, label=a.label, arm=a.arm, model=model,
+                decision="constrained command scoring" if model else "scripted",
+                available_starts=len(found), selection=f"sha256('{a.seed}:case') order, first {a.starts}",
+                navigation="assisted A* (oracle map, goal and pose)", opening="pretrained MolmoBot",
+                episodes=episodes, chunks=chunks)
+    (a.run / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+    a.output.mkdir(parents=True, exist_ok=True)
+    env = "ALL,LH_RUN=" + str(a.run.resolve())
+    if model:
+        env += ",LH_PREP=" + model["preparation"]
+        if model["adapter"]:
+            env += ",LH_ADAPTER=" + model["adapter"]
+        if model["extra_path"]:
+            env += ",LH_EXTRA_PATH=" + model["extra_path"]
+    command = ["sbatch", "--parsable", "--account=xna8aw_base", "--partition=gpu", "--gres=gpu:1",
+               "--constraint=" + a.constraint, "--cpus-per-task=8", "--mem=" + a.mem, "--time=" + a.time,
+               "--no-requeue", f"--array=0-{len(chunks)-1}%{a.concurrent}", "--export=" + env,
+               *(["--dependency=" + a.dependency] if a.dependency else []),
+               "--job-name=lh-eval-" + a.label, "--output=" + str(a.run.resolve() / "logs/%A_%a.out"),
+               "--error=" + str(a.run.resolve() / "logs/%A_%a.err"), str(a.run.resolve() / "worker.sh")]
+    if a.submit:
+        job = subprocess.check_output(command, text=True).strip().split(";")[0]
+        (a.run / "jobs.json").write_text(json.dumps(dict(array=job, chunks=len(chunks), episodes=len(episodes))) + "\n")
+        print("submitted", job)
+    print(json.dumps(dict(available=len(found), episodes=len(episodes), chunks=len(chunks))))
+
+
+if __name__ == "__main__":
+    main()

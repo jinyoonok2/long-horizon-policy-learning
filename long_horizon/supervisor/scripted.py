@@ -60,3 +60,30 @@ class DoorTeacher:
                 return Decision(CONTINUE)
             return Decision("recover" if self.recovered < self.recoveries else STOP)
         return Decision("navigate" if state["recovered"] else CONTINUE)
+
+
+class FixedSchedule:
+    """Fixed baseline without success knowledge: open on arrival, then finish after a set time.
+
+    Reads only `ready` (base pose at the approach pose), the same arrival signal the assisted
+    A* navigation already relies on. It never reads door state or success and never recovers.
+    """
+    model_called, privileged = False, "navigation_arrival_only"
+    profile = "fixed_schedule"
+
+    def __init__(self, monitor, *, opening_actions=400):
+        self.monitor, self.opening_queries = monitor, opening_actions // 5
+        self.skill, self.queries = IDLE, 0
+
+    def choose(self, packet):
+        skill = packet["current_skill"]
+        if skill != self.skill:
+            self.skill, self.queries = skill, 0
+        self.queries += 1
+        if skill == IDLE:
+            return Decision("navigate")
+        if skill == "navigate":
+            return Decision("open" if self.monitor()["ready"] else CONTINUE)
+        if skill == "open":
+            return Decision(CONTINUE if self.queries <= self.opening_queries else FINISH)
+        return Decision(STOP)

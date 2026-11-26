@@ -13,7 +13,7 @@ def main():
     r.add_argument("--case", type=Path, required=True)
     r.add_argument("--checkpoint", type=Path, required=True)
     r.add_argument("--output", type=Path, required=True)
-    r.add_argument("--arm", choices=("teacher", "fixed", "early", "offset", "qwen"), default="teacher")
+    r.add_argument("--arm", choices=("teacher", "fixed", "early", "offset", "qwen", "schedule"), default="teacher")
     r.add_argument("--early-distance", type=float, default=1.2, help="metres from the approach pose")
     r.add_argument("--goal-offset", type=float, nargs=3, default=(-.45, .35, .6), metavar=("FORWARD", "LATERAL", "YAW"))
     r.add_argument("--opening-actions", type=int, default=400)
@@ -26,11 +26,13 @@ def main():
         return
     from .environment import run_case
     from .supervisor.qwen import QwenSupervisor
-    from .supervisor.scripted import DoorTeacher
+    from .supervisor.scripted import DoorTeacher, FixedSchedule
 
     def supervisor(truth):
         if a.arm == "qwen":
             return QwenSupervisor(TASKS["nav_open_door"], a.model, a.base_url)
+        if a.arm == "schedule":
+            return FixedSchedule(truth, opening_actions=a.opening_actions)
         return DoorTeacher(truth, profile="door_" + a.arm, opening_actions=a.opening_actions,
                            recoveries=0 if a.arm == "fixed" else 2, dwell=0 if a.arm == "fixed" else 3,
                            early_distance_m=a.early_distance if a.arm == "early" else None,
