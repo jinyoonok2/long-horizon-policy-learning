@@ -146,6 +146,12 @@ def train(run):
     torch.zeros(1, device="cuda")
     torch.cuda.synchronize()
     from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
+    if plan.get("extra_path"):
+        # Accelerated kernels were requested; never fall back to the slow path silently.
+        from transformers.models.qwen3_5 import modeling_qwen3_5
+        closure = modeling_qwen3_5.torch_chunk_gated_delta_rule.__closure__ or ()
+        if not any(getattr(c.cell_contents, "__module__", "").startswith("fla.") for c in closure):
+            raise RuntimeError("Accelerated linear-attention kernel is not active")
     from peft import LoraConfig, get_peft_model
     from peft.utils import load_peft_weights, set_peft_model_state_dict
     for seeder in (random.seed, np.random.seed, torch.manual_seed):
