@@ -32,7 +32,7 @@ if [[ -n "${LH_PREP:-}" ]]; then
   S="$LH_RUN/servers/${SLURM_ARRAY_JOB_ID}_$T"
   CUDA_VISIBLE_DEVICES="$serve_gpu" PYTHONPATH="$LH_RUN/source${LH_EXTRA_PATH:+:$LH_EXTRA_PATH}" TRANSFORMERS_OFFLINE=1 HF_HUB_OFFLINE=1 \
     "$PART_POLICY_STORE/envs/planner-vlm-20261121/bin/python" -u -m long_horizon.supervisor.serve \
-    --model-preparation "$LH_PREP" ${LH_ADAPTER:+--adapter "$LH_ADAPTER"} ${LH_THRESHOLD:+--threshold "$LH_THRESHOLD"} --output "$S" > "$S.log" 2>&1 &
+    --model-preparation "$LH_PREP" ${LH_ADAPTER:+--adapter "$LH_ADAPTER"} ${LH_THRESHOLD:+--threshold "$LH_THRESHOLD"} ${LH_FINISH_THRESHOLD:+--finish-threshold "$LH_FINISH_THRESHOLD"} --output "$S" > "$S.log" 2>&1 &
   server=$!
   trap 'kill $server 2>/dev/null' EXIT
   for i in $(seq 1200); do
@@ -72,6 +72,8 @@ def main():
     p.add_argument("--adapter", type=Path)
     p.add_argument("--extra-path", type=Path)
     p.add_argument("--threshold", type=float, help="gate open/finish/recover/stop on this probability")
+    p.add_argument("--finish-threshold", type=float, help="separate gate for finish")
+    p.add_argument("--gpus", type=int, default=1, help="2: model server and episode on separate small GPUs")
     p.add_argument("--arrival-handoff", action="store_true", help="navigation arrival starts opening (qwen arm)")
     p.add_argument("--chunk", type=int, default=4)
     p.add_argument("--concurrent", type=int, default=10)
@@ -111,7 +113,7 @@ def main():
         ready = json.loads(a.model_preparation.read_text())
         model = dict(repo=ready["repo"], revision=ready["revision"], preparation=str(a.model_preparation.resolve()),
                      adapter=str(a.adapter.resolve()) if a.adapter else None,
-                     extra_path=str(a.extra_path.resolve()) if a.extra_path else None, threshold=a.threshold)
+                     extra_path=str(a.extra_path.resolve()) if a.extra_path else None, threshold=a.threshold, finish_threshold=a.finish_threshold)
     plan = dict(purpose="live evaluation", partition=a.partition, label=a.label, arm=a.arm, model=model, perturb=a.perturb, arrival_handoff=a.arrival_handoff,
                 decision="constrained command scoring" if model else "scripted",
                 available_starts=len(found), selection=f"sha256('{a.seed}:case') order, first {a.starts}",
@@ -128,7 +130,9 @@ def main():
             env += ",LH_EXTRA_PATH=" + model["extra_path"]
         if a.threshold is not None:
             env += f",LH_THRESHOLD={a.threshold}"
-    command = ["sbatch", "--parsable", "--account=xna8aw_base", "--partition=gpu", "--gres=gpu:1",
+        if a.finish_threshold is not None:
+            env += f",LH_FINISH_THRESHOLD={a.finish_threshold}"
+    command = ["sbatch", "--parsable", "--account=xna8aw_base", "--partition=gpu", f"--gres=gpu:{a.gpus}",
                "--constraint=" + a.constraint, "--cpus-per-task=8", "--mem=" + a.mem, "--time=" + a.time,
                "--no-requeue", f"--array=0-{len(chunks)-1}%{a.concurrent}", "--export=" + env,
                *(["--dependency=" + a.dependency] if a.dependency else []),

@@ -59,6 +59,7 @@ def main():
                    help="constrained scores each command after the shared answer prefix")
     p.add_argument("--threshold", type=float,
                    help="constrained only: follow open/finish/recover/stop only at or above this probability, else continue")
+    p.add_argument("--finish-threshold", type=float, help="separate threshold for finish (default: --threshold)")
     a = p.parse_args()
     os.environ["HF_DEACTIVATE_ASYNC_LOAD"] = "1"
     import torch
@@ -88,7 +89,8 @@ def main():
         scores = None
         if a.decision == "constrained":
             command, scores = choose(model, inputs, processor.tokenizer, task)
-            if a.threshold is not None and command in GATED and scores[command] < a.threshold:
+            limit = a.finish_threshold if command == "finish" and a.finish_threshold is not None else a.threshold
+            if limit is not None and command in GATED and scores[command] < limit:
                 command = CONTINUE
             text, reason = Decision(command).answer(), "stop"
         else:
@@ -125,7 +127,7 @@ def main():
             self.wfile.write(body)
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
-    (a.output / "ready.json").write_text(json.dumps(dict(port=server.server_port, model=name, decision=a.decision, threshold=a.threshold,
+    (a.output / "ready.json").write_text(json.dumps(dict(port=server.server_port, model=name, decision=a.decision, threshold=a.threshold, finish_threshold=a.finish_threshold,
                                                      adapter=str(a.adapter) if a.adapter else None)) + "\n")
     server.serve_forever()
 
