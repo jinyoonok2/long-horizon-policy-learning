@@ -11,9 +11,12 @@ import time
 from PIL import Image
 from ..core.packet import SCHEMA
 from ..tasks import TASKS
-from ..core.contracts import Decision
+from ..core.contracts import CONTINUE, STOP, Decision
 from .choice import choose
 from .prompt import system
+
+
+GATED = ("open", "finish", "recover", STOP)
 
 
 def check_adapter(path, revision, task):
@@ -54,6 +57,8 @@ def main():
     p.add_argument("--adapter", type=Path)
     p.add_argument("--decision", choices=("constrained", "generate"), default="constrained",
                    help="constrained scores each command after the shared answer prefix")
+    p.add_argument("--threshold", type=float,
+                   help="constrained only: follow open/finish/recover/stop only at or above this probability, else continue")
     a = p.parse_args()
     os.environ["HF_DEACTIVATE_ASYNC_LOAD"] = "1"
     import torch
@@ -83,6 +88,8 @@ def main():
         scores = None
         if a.decision == "constrained":
             command, scores = choose(model, inputs, processor.tokenizer, task)
+            if a.threshold is not None and command in GATED and scores[command] < a.threshold:
+                command = CONTINUE
             text, reason = Decision(command).answer(), "stop"
         else:
             with torch.inference_mode():
@@ -118,7 +125,7 @@ def main():
             self.wfile.write(body)
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
-    (a.output / "ready.json").write_text(json.dumps(dict(port=server.server_port, model=name, decision=a.decision,
+    (a.output / "ready.json").write_text(json.dumps(dict(port=server.server_port, model=name, decision=a.decision, threshold=a.threshold,
                                                      adapter=str(a.adapter) if a.adapter else None)) + "\n")
     server.serve_forever()
 

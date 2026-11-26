@@ -32,7 +32,7 @@ if [[ -n "${LH_PREP:-}" ]]; then
   S="$LH_RUN/servers/${SLURM_ARRAY_JOB_ID}_$T"
   CUDA_VISIBLE_DEVICES="$serve_gpu" PYTHONPATH="$LH_RUN/source${LH_EXTRA_PATH:+:$LH_EXTRA_PATH}" TRANSFORMERS_OFFLINE=1 HF_HUB_OFFLINE=1 \
     "$PART_POLICY_STORE/envs/planner-vlm-20261121/bin/python" -u -m long_horizon.supervisor.serve \
-    --model-preparation "$LH_PREP" ${LH_ADAPTER:+--adapter "$LH_ADAPTER"} --output "$S" > "$S.log" 2>&1 &
+    --model-preparation "$LH_PREP" ${LH_ADAPTER:+--adapter "$LH_ADAPTER"} ${LH_THRESHOLD:+--threshold "$LH_THRESHOLD"} --output "$S" > "$S.log" 2>&1 &
   server=$!
   trap 'kill $server 2>/dev/null' EXIT
   for i in $(seq 1200); do
@@ -71,6 +71,7 @@ def main():
     p.add_argument("--model-preparation", type=Path)
     p.add_argument("--adapter", type=Path)
     p.add_argument("--extra-path", type=Path)
+    p.add_argument("--threshold", type=float, help="gate open/finish/recover/stop on this probability")
     p.add_argument("--chunk", type=int, default=4)
     p.add_argument("--concurrent", type=int, default=10)
     p.add_argument("--time", default="06:00:00")
@@ -108,7 +109,7 @@ def main():
         ready = json.loads(a.model_preparation.read_text())
         model = dict(repo=ready["repo"], revision=ready["revision"], preparation=str(a.model_preparation.resolve()),
                      adapter=str(a.adapter.resolve()) if a.adapter else None,
-                     extra_path=str(a.extra_path.resolve()) if a.extra_path else None)
+                     extra_path=str(a.extra_path.resolve()) if a.extra_path else None, threshold=a.threshold)
     plan = dict(purpose="live evaluation", partition=a.partition, label=a.label, arm=a.arm, model=model, perturb=a.perturb,
                 decision="constrained command scoring" if model else "scripted",
                 available_starts=len(found), selection=f"sha256('{a.seed}:case') order, first {a.starts}",
@@ -123,6 +124,8 @@ def main():
             env += ",LH_ADAPTER=" + model["adapter"]
         if model["extra_path"]:
             env += ",LH_EXTRA_PATH=" + model["extra_path"]
+        if a.threshold is not None:
+            env += f",LH_THRESHOLD={a.threshold}"
     command = ["sbatch", "--parsable", "--account=xna8aw_base", "--partition=gpu", "--gres=gpu:1",
                "--constraint=" + a.constraint, "--cpus-per-task=8", "--mem=" + a.mem, "--time=" + a.time,
                "--no-requeue", f"--array=0-{len(chunks)-1}%{a.concurrent}", "--export=" + env,
