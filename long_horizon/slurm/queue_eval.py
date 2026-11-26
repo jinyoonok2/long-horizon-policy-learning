@@ -89,6 +89,9 @@ def main():
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "tests")
     for package in ("long_horizon", "navigation_opening"):
         shutil.copytree(root / package, a.run / "source" / package, ignore=ignore)
+    for name in ("MolmoBot", "molmospaces"):
+        # The runner verifies these pinned commits from inside the frozen source.
+        (a.run / "source" / name).symlink_to((root / name).resolve(), target_is_directory=True)
     (a.run / "worker.sh").write_text(WORKER)
     model = None
     if a.model_preparation:
