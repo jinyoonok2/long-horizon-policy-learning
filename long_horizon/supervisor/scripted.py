@@ -88,3 +88,25 @@ class FixedSchedule:
         if skill == "open":
             return Decision(CONTINUE if self.queries <= self.opening_queries else FINISH)
         return Decision(STOP)
+
+
+class ArrivalHandoff:
+    """Wrap a supervisor: the navigation skill's own arrival report starts opening.
+
+    While navigating, opening starts when the base reaches the current navigation goal
+    (`at_goal` for the first, possibly offset, leg; `ready` for a later clean leg); otherwise
+    navigation continues and the wrapped supervisor is not asked. Every other decision
+    (recover, navigate again, finish, stop) belongs to the wrapped supervisor.
+    """
+    privileged = "navigation_arrival_only"
+
+    def __init__(self, inner, monitor):
+        self.inner, self.monitor = inner, monitor
+        self.profile = inner.profile + "+arrival_handoff"
+        self.model_called = inner.model_called
+
+    def choose(self, packet):
+        if packet["current_skill"] == "navigate":
+            state = self.monitor()
+            return Decision("open" if state["at_goal"] or state["ready"] else CONTINUE)
+        return self.inner.choose(packet)

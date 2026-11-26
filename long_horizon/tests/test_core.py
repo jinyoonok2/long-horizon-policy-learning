@@ -5,7 +5,7 @@ from long_horizon.core.contracts import Decision, Goal, InvalidDecision, SkillSp
 from long_horizon.core.packet import CAMERAS, JOINTS, SCHEMA, validate
 from long_horizon.core.runtime import run
 from long_horizon.supervisor.prompt import messages
-from long_horizon.supervisor.scripted import DoorTeacher, FixedSchedule, ScriptedSupervisor
+from long_horizon.supervisor.scripted import ArrivalHandoff, DoorTeacher, FixedSchedule, ScriptedSupervisor
 from long_horizon.tasks.nav_open_door import TASK
 
 GOAL = Goal("Push the door open", "the door")
@@ -169,6 +169,30 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(result["status"], "claimed_complete")
         self.assertEqual(result["activations"], dict(navigate=1, open=1, recover=0))
         self.assertEqual(set(reads), {"at_goal"})
+
+
+class HandoffTests(unittest.TestCase):
+    def test_arrival_opens_and_inner_decides_the_rest(self):
+        state = dict(at_goal=False, ready=False)
+        inner = ScriptedSupervisor(["navigate", "recover", "recover", "navigate", "finish", "finish"])
+        inner.profile = "fixture"
+        world = dict(skill="idle", n=0, legs=0)
+        class Skill(Fake):
+            def activate(self, obs):
+                world["skill"], world["n"] = self.name, 0
+                world["legs"] += self.name == "navigate"
+            def action(self, obs):
+                world["n"] += 1
+                arrived = world["skill"] == "navigate" and world["n"] > 20
+                state["at_goal"] = arrived and world["legs"] == 1
+                state["ready"] = arrived and world["legs"] == 2
+                return {"a": 1}
+        supervisor = ArrivalHandoff(inner, lambda: dict(state))
+        result = run(TASK, GOAL, observation(), supervisor, {s.name: (lambda n=s.name: Skill([], n)) for s in TASK.skills},
+                     lambda a, s: StepResult(observation()))
+        self.assertEqual(result["status"], "claimed_complete")
+        self.assertEqual(result["activations"], dict(navigate=2, open=2, recover=1))
+        self.assertEqual(supervisor.profile, "fixture+arrival_handoff")
 
 if __name__ == "__main__":
     unittest.main()

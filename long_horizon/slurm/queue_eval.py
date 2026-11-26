@@ -72,6 +72,7 @@ def main():
     p.add_argument("--adapter", type=Path)
     p.add_argument("--extra-path", type=Path)
     p.add_argument("--threshold", type=float, help="gate open/finish/recover/stop on this probability")
+    p.add_argument("--arrival-handoff", action="store_true", help="navigation arrival starts opening (qwen arm)")
     p.add_argument("--chunk", type=int, default=4)
     p.add_argument("--concurrent", type=int, default=10)
     p.add_argument("--time", default="06:00:00")
@@ -90,6 +91,7 @@ def main():
     checkpoint = store / "artifacts/models/pretrained/molmobot_rby1_multitask"
     episodes = [dict(case_id=c, args=list(map(str, ["--case", found[c], "--checkpoint", checkpoint, "--arm", a.arm,
                                                      "--output", a.output.resolve() / f"{c}_{a.label}"]
+                                         + (["--arrival-handoff"] if a.arrival_handoff else [])
                                          + (["--perturb", "offset", *perturbation(c, "offset", a.seed)]
                                             if a.perturb == "offset" else []))))
                 for c in order]
@@ -110,7 +112,7 @@ def main():
         model = dict(repo=ready["repo"], revision=ready["revision"], preparation=str(a.model_preparation.resolve()),
                      adapter=str(a.adapter.resolve()) if a.adapter else None,
                      extra_path=str(a.extra_path.resolve()) if a.extra_path else None, threshold=a.threshold)
-    plan = dict(purpose="live evaluation", partition=a.partition, label=a.label, arm=a.arm, model=model, perturb=a.perturb,
+    plan = dict(purpose="live evaluation", partition=a.partition, label=a.label, arm=a.arm, model=model, perturb=a.perturb, arrival_handoff=a.arrival_handoff,
                 decision="constrained command scoring" if model else "scripted",
                 available_starts=len(found), selection=f"sha256('{a.seed}:case') order, first {a.starts}",
                 navigation="assisted A* (oracle map, goal and pose)", opening="pretrained MolmoBot",

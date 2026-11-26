@@ -19,6 +19,8 @@ def main():
     r.add_argument("--opening-actions", type=int, default=400)
     r.add_argument("--perturb", choices=("none", "offset"), default="none",
                    help="environment perturbation for any supervisor: the first navigation parks at --goal-offset")
+    r.add_argument("--arrival-handoff", action="store_true",
+                   help="qwen arm: the navigation arrival report starts opening; Qwen decides everything else")
     r.add_argument("--model")
     r.add_argument("--base-url")
     a = p.parse_args()
@@ -28,11 +30,12 @@ def main():
         return
     from .environment import run_case
     from .supervisor.qwen import QwenSupervisor
-    from .supervisor.scripted import DoorTeacher, FixedSchedule
+    from .supervisor.scripted import ArrivalHandoff, DoorTeacher, FixedSchedule
 
     def supervisor(truth):
         if a.arm == "qwen":
-            return QwenSupervisor(TASKS["nav_open_door"], a.model, a.base_url)
+            qwen = QwenSupervisor(TASKS["nav_open_door"], a.model, a.base_url)
+            return ArrivalHandoff(qwen, truth) if a.arrival_handoff else qwen
         if a.arm == "schedule":
             return FixedSchedule(truth, opening_actions=a.opening_actions)
         return DoorTeacher(truth, profile="door_" + a.arm, opening_actions=a.opening_actions,
