@@ -158,7 +158,7 @@ class ScheduleTests(unittest.TestCase):
                 reads.append(key)
                 return dict.__getitem__(self, key)
         def monitor():
-            return Truth(ready=world["skill"] == "navigate" and world["n"] > 20, success=False)
+            return Truth(at_goal=world["skill"] == "navigate" and world["n"] > 20, ready=False, success=False)
         class Skill(Fake):
             def activate(self, obs): world["skill"], world["n"] = self.name, 0
             def action(self, obs):
@@ -168,7 +168,7 @@ class ScheduleTests(unittest.TestCase):
                      {s.name: (lambda n=s.name: Skill([], n)) for s in TASK.skills}, lambda a, s: StepResult(observation()))
         self.assertEqual(result["status"], "claimed_complete")
         self.assertEqual(result["activations"], dict(navigate=1, open=1, recover=0))
-        self.assertEqual(set(reads), {"ready"})
+        self.assertEqual(set(reads), {"at_goal"})
 
 if __name__ == "__main__":
     unittest.main()

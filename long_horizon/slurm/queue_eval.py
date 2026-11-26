@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from .queue import cases
+from .queue import cases, perturbation
 
 WORKER = r'''#!/usr/bin/env bash
 set -uo pipefail
@@ -22,9 +22,15 @@ export PYTHONPATH="$LH_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLI
 cd "$LH_RUN/source"
 T=$SLURM_ARRAY_TASK_ID
 extra=()
+IFS=, read -ra gpus <<< "${CUDA_VISIBLE_DEVICES:-}"
+serve_gpu="${gpus[0]:-}"
+if [[ ${#gpus[@]} -eq 2 ]]; then
+  serve_gpu="${gpus[1]}"
+  export CUDA_VISIBLE_DEVICES="${gpus[0]}"
+fi
 if [[ -n "${LH_PREP:-}" ]]; then
   S="$LH_RUN/servers/${SLURM_ARRAY_JOB_ID}_$T"
-  PYTHONPATH="$LH_RUN/source${LH_EXTRA_PATH:+:$LH_EXTRA_PATH}" TRANSFORMERS_OFFLINE=1 HF_HUB_OFFLINE=1 \
+  CUDA_VISIBLE_DEVICES="$serve_gpu" PYTHONPATH="$LH_RUN/source${LH_EXTRA_PATH:+:$LH_EXTRA_PATH}" TRANSFORMERS_OFFLINE=1 HF_HUB_OFFLINE=1 \
     "$PART_POLICY_STORE/envs/planner-vlm-20261121/bin/python" -u -m long_horizon.supervisor.serve \
     --model-preparation "$LH_PREP" ${LH_ADAPTER:+--adapter "$LH_ADAPTER"} --output "$S" > "$S.log" 2>&1 &
   server=$!
@@ -59,6 +65,8 @@ def main():
     p.add_argument("--arm", choices=("schedule", "teacher", "qwen"), required=True)
     p.add_argument("--label", required=True, help="arm name in results, e.g. qwen4b_base")
     p.add_argument("--starts", type=int, required=True)
+    p.add_argument("--perturb", choices=("none", "offset"), default="none",
+                   help="offset: the first navigation parks at a wrong pose, drawn per start as in collection")
     p.add_argument("--seed", default="20261126")
     p.add_argument("--model-preparation", type=Path)
     p.add_argument("--adapter", type=Path)
@@ -80,7 +88,9 @@ def main():
     order = sorted(found, key=lambda c: hashlib.sha256(f"{a.seed}:{c}".encode()).hexdigest())[:a.starts]
     checkpoint = store / "artifacts/models/pretrained/molmobot_rby1_multitask"
     episodes = [dict(case_id=c, args=list(map(str, ["--case", found[c], "--checkpoint", checkpoint, "--arm", a.arm,
-                                                     "--output", a.output.resolve() / f"{c}_{a.label}"])))
+                                                     "--output", a.output.resolve() / f"{c}_{a.label}"]
+                                         + (["--perturb", "offset", *perturbation(c, "offset", a.seed)]
+                                            if a.perturb == "offset" else []))))
                 for c in order]
     chunks = [list(range(i, min(i + a.chunk, len(episodes)))) for i in range(0, len(episodes), a.chunk)]
     a.run.mkdir(parents=True)
@@ -99,7 +109,7 @@ def main():
         model = dict(repo=ready["repo"], revision=ready["revision"], preparation=str(a.model_preparation.resolve()),
                      adapter=str(a.adapter.resolve()) if a.adapter else None,
                      extra_path=str(a.extra_path.resolve()) if a.extra_path else None)
-    plan = dict(purpose="live evaluation", partition=a.partition, label=a.label, arm=a.arm, model=model,
+    plan = dict(purpose="live evaluation", partition=a.partition, label=a.label, arm=a.arm, model=model, perturb=a.perturb,
                 decision="constrained command scoring" if model else "scripted",
                 available_starts=len(found), selection=f"sha256('{a.seed}:case') order, first {a.starts}",
                 navigation="assisted A* (oracle map, goal and pose)", opening="pretrained MolmoBot",

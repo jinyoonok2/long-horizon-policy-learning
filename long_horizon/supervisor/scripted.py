@@ -65,8 +65,9 @@ class DoorTeacher:
 class FixedSchedule:
     """Fixed baseline without success knowledge: open on arrival, then finish after a set time.
 
-    Reads only `ready` (base pose at the approach pose), the same arrival signal the assisted
-    A* navigation already relies on. It never reads door state or success and never recovers.
+    Reads only `at_goal` (base pose at the navigation goal), the arrival signal any navigation
+    stack has about its own goal. With an offset goal it therefore opens at the wrong pose.
+    It never reads door state or success and never recovers.
     """
     model_called, privileged = False, "navigation_arrival_only"
     profile = "fixed_schedule"
@@ -83,7 +84,7 @@ class FixedSchedule:
         if skill == IDLE:
             return Decision("navigate")
         if skill == "navigate":
-            return Decision("open" if self.monitor()["ready"] else CONTINUE)
+            return Decision("open" if self.monitor()["at_goal"] else CONTINUE)
         if skill == "open":
             return Decision(CONTINUE if self.queries <= self.opening_queries else FINISH)
         return Decision(STOP)
