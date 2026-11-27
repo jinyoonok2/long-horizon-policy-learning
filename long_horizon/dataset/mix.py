@@ -13,13 +13,16 @@ OPENING_ONLY = ("lrl_rollouts", "molmobot_demos")
 FOLDER_ARMS = dict(live="live", induced="induced", corrections="corrections")
 
 
-def live_rows(root, task):
+def live_rows(root, task, allowed=None):
     split = json.loads((root / "split.json").read_text())
     houses = {h: p for p in ("train", "calibration") for h in split["pap"][p]}
     houses.update({h: "train" for h in split["pap"].get("new_train", [])})
     rows, report = [], Counter()
     for kind in FOLDER_ARMS:
         for folder in sorted((root / "episodes" / kind).glob("*")):
+            if allowed is not None and f"{kind}/{folder.name}" not in allowed:
+                report[kind + ":not_in_episode_list"] += 1
+                continue
             status = folder / "status.json"
             if not status.exists() or json.loads(status.read_text())["state"] != "complete":
                 report[kind + ":technical_or_incomplete"] += 1
@@ -109,6 +112,7 @@ def main():
     p.add_argument("--calibration-cap", type=int, default=800)
     p.add_argument("--opening-only-share", type=float, help="maximum training share of opening-only recordings")
     p.add_argument("--episode-limit", type=int, help="maximum recover or stop rows per episode")
+    p.add_argument("--episode-list", type=Path, help="only these episodes (kind/name per line), e.g. fully copied ones")
     a = p.parse_args()
     if a.opening_only_share is not None and not 0 < a.opening_only_share < 1:
         raise ValueError("Opening-only share must be between 0 and 1")
@@ -117,7 +121,8 @@ def main():
     if a.output.exists():
         raise FileExistsError(a.output)
     task = TASKS["nav_open_door"]
-    rows, report = ([], Counter(demos_only=1)) if a.demos_only else live_rows(a.root, task)
+    allowed = set(a.episode_list.read_text().split()) if a.episode_list else None
+    rows, report = ([], Counter(demos_only=1)) if a.demos_only else live_rows(a.root, task, allowed)
     for path in sorted((a.root / "demos").glob("*rows.jsonl")):
         rows += lines(path)
     split = json.loads((a.root / "split.json").read_text())
@@ -149,7 +154,10 @@ def main():
                     counts={n: {o: dict(Counter(r["target"]["command"] for r in v if r["origin"] == o))
                                 for o in sorted({r["origin"] for r in v})} for n, v in chosen.items()},
                     houses={n: len({r["house"] for r in v}) for n, v in chosen.items()},
-                    options=dict(episode_limit=a.episode_limit, opening_only_share=a.opening_only_share))
+                    options=dict(episode_limit=a.episode_limit, opening_only_share=a.opening_only_share,
+                                 command_cap=a.command_cap, continue_cap=a.continue_cap, calibration_cap=a.calibration_cap,
+                                 episode_list=str(a.episode_list) if a.episode_list else None,
+                                 episode_list_sha256=hashlib.sha256(a.episode_list.read_bytes()).hexdigest() if a.episode_list else None))
     (a.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest, indent=2))
 
