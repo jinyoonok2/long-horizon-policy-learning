@@ -61,6 +61,8 @@ def main():
     p.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb")
     p.add_argument("--cpus", type=int, default=8)
     p.add_argument("--mem", default="64G")
+    p.add_argument("--each-arm", action="store_true", help="every selected start gets every arm (default: arms alternate)")
+    p.add_argument("--missing-only", action="store_true", help="skip episodes whose output folder already exists")
     p.add_argument("--submit", action="store_true")
     a = p.parse_args()
     root = Path(__file__).resolve().parents[2]
@@ -69,10 +71,13 @@ def main():
     # Order by hash of identity only, never by any recorded outcome.
     order = sorted(found, key=lambda c: hashlib.sha256(f"{a.seed}:{c}".encode()).hexdigest())[a.skip:a.skip + a.starts]
     checkpoint = store / "artifacts/models/pretrained/molmobot_rby1_multitask"
-    episodes = [dict(case_id=c, arm=a.arms[i % len(a.arms)], args=[
-        "--case", found[c], "--checkpoint", checkpoint, "--arm", a.arms[i % len(a.arms)],
-        "--output", a.output.resolve() / f"{c}_{a.arms[i % len(a.arms)]}",
-        *perturbation(c, a.arms[i % len(a.arms)], a.seed)]) for i, c in enumerate(order)]
+    pairs = [(c, arm) for c in order for arm in a.arms] if a.each_arm else \
+        [(c, a.arms[i % len(a.arms)]) for i, c in enumerate(order)]
+    if a.missing_only:
+        pairs = [(c, arm) for c, arm in pairs if not (a.output / f"{c}_{arm}").exists()]
+    episodes = [dict(case_id=c, arm=arm, args=[
+        "--case", found[c], "--checkpoint", checkpoint, "--arm", arm,
+        "--output", a.output.resolve() / f"{c}_{arm}", *perturbation(c, arm, a.seed)]) for c, arm in pairs]
     a.run.mkdir(parents=True)
     (a.run / "logs").mkdir()
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "tests")
