@@ -63,6 +63,7 @@ def main():
     p.add_argument("--mem", default="64G")
     p.add_argument("--each-arm", action="store_true", help="every selected start gets every arm (default: arms alternate)")
     p.add_argument("--missing-only", action="store_true", help="skip episodes whose output folder already exists")
+    p.add_argument("--suffix", default="", help="output name suffix for a further draw with another --seed, e.g. _s2")
     p.add_argument("--submit", action="store_true")
     a = p.parse_args()
     root = Path(__file__).resolve().parents[2]
@@ -74,10 +75,10 @@ def main():
     pairs = [(c, arm) for c in order for arm in a.arms] if a.each_arm else \
         [(c, a.arms[i % len(a.arms)]) for i, c in enumerate(order)]
     if a.missing_only:
-        pairs = [(c, arm) for c, arm in pairs if not (a.output / f"{c}_{arm}").exists()]
+        pairs = [(c, arm) for c, arm in pairs if not (a.output / f"{c}_{arm}{a.suffix}").exists()]
     episodes = [dict(case_id=c, arm=arm, args=[
         "--case", found[c], "--checkpoint", checkpoint, "--arm", arm,
-        "--output", a.output.resolve() / f"{c}_{arm}", *perturbation(c, arm, a.seed)]) for c, arm in pairs]
+        "--output", a.output.resolve() / f"{c}_{arm}{a.suffix}", *perturbation(c, arm, a.seed)]) for c, arm in pairs]
     a.run.mkdir(parents=True)
     (a.run / "logs").mkdir()
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "tests")
