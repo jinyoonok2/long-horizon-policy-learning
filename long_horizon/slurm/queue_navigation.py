@@ -36,6 +36,9 @@ def main():
     p.add_argument("--model-root", type=Path, required=True)
     p.add_argument("--weights", type=Path, required=True)
     p.add_argument("--extra-path", type=Path, required=True, help="diffusers for the simulator environment")
+    p.add_argument("--methods", nargs="+", default=["astar", "navdp_pretrained", "navdp_finetuned"],
+                   help="subset to run; navdp_finetuned uses --weights")
+    p.add_argument("--finetuned-label", default="navdp_finetuned", help="result folder suffix for --weights")
     p.add_argument("--chunk", type=int, default=6)
     p.add_argument("--submit", action="store_true")
     a = p.parse_args()
@@ -45,6 +48,7 @@ def main():
     methods = dict(astar=["--method", "astar"],
                    navdp_pretrained=["--method", "navdp", "--model-root", str(a.model_root)],
                    navdp_finetuned=["--method", "navdp", "--model-root", str(a.model_root), "--weights", str(a.weights)])
+    methods = {(a.finetuned_label if m == "navdp_finetuned" else m): methods[m] for m in a.methods}
     episodes = [dict(case_id=c, method=m, args=["--case", str(found[c]), "--output", str(a.output.resolve() / f"{c}_{m}"), *extra])
                 for m, extra in methods.items() for c in order]
     chunks = [list(range(i, min(i + a.chunk, len(episodes)))) for i in range(0, len(episodes), a.chunk)]

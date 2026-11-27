@@ -20,7 +20,9 @@ def sha256(path):
         for block in iter(lambda:f.read(8*1024*1024),b''): h.update(block)
     return h.hexdigest()
 
-def targets(poses, current, end, stride=STRIDE):
+def targets(poses, current, end, stride=STRIDE, clip_yaw=False):
+    """`clip_yaw` limits yaw increments to the diffusion range (0.25 rad per waypoint) instead of
+    rejecting them; translation beyond the range is always rejected."""
     poses=np.asarray(poses,dtype=np.float64)
     if poses.ndim!=2 or poses.shape[1]!=3 or not np.isfinite(poses).all():
         raise ValueError('Finite XY/yaw poses are required')
@@ -34,6 +36,9 @@ def targets(poses, current, end, stride=STRIDE):
     unwrapped=np.unwrap(poses[:,2])
     local[:,2]=unwrapped[indices]-unwrapped[current]
     increments=4*np.diff(np.vstack([np.zeros((1,3)),local]),axis=0)
+    if clip_yaw:
+        increments[:,2]=np.clip(increments[:,2],-1,1)
+        local[:,2]=np.cumsum(increments[:,2])/4
     if np.max(np.abs(increments))>1+1e-5:
         raise ValueError('Waypoint increment exceeds the pretrained diffusion clipping range')
     point=np.r_[((poses[end,:2]-origin[:2])@rotation),0.]

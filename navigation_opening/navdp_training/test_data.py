@@ -25,6 +25,13 @@ class TargetsTests(unittest.TestCase):
         poses=np.c_[np.arange(50)*.02,np.zeros(50),np.zeros(50)]
         row=targets(poses,9,10)
         self.assertEqual(set(row['future']),{10})
+    def test_clip_yaw_only(self):
+        poses=np.c_[np.zeros(11),np.zeros(11),np.arange(11)*.1]
+        with self.assertRaises(ValueError):targets(poses,0,10)
+        row=targets(poses,0,10,clip_yaw=True)
+        np.testing.assert_allclose(row['actions'][:2,2],1)
+        np.testing.assert_allclose(row['waypoints'][1,2],.5)
+        with self.assertRaises(ValueError):targets([[0,0,0],[1,0,0]],0,1,stride=1,clip_yaw=True)
     def test_reject_clipped_actions_and_nonfinite(self):
         with self.assertRaises(ValueError):targets([[0,0,0],[1,0,0]],0,1,stride=1)
         with self.assertRaises(ValueError):targets([[0,0,0],[float('nan'),0,0]],0,1)
