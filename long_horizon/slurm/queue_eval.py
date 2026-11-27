@@ -61,7 +61,7 @@ def main():
     p.add_argument("--dataset", type=Path, required=True)
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True, help="folder that receives one subfolder per episode")
-    p.add_argument("--partition", choices=("calibration", "development"), default="development")
+    p.add_argument("--partition", choices=("calibration", "development", "train", "new_train"), default="development")
     p.add_argument("--arm", choices=("schedule", "teacher", "qwen"), required=True)
     p.add_argument("--label", required=True, help="arm name in results, e.g. qwen4b_base")
     p.add_argument("--starts", type=int, required=True)

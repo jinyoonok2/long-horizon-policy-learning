@@ -30,6 +30,10 @@ def main():
     p.add_argument("--mem", default="64G")
     p.add_argument("--extra-path", type=Path, help="extra Python packages, e.g. accelerated kernels")
     p.add_argument("--dependency")
+    p.add_argument("--epochs", type=int, default=1)
+    p.add_argument("--targets", choices=("attention", "all_linear"), default="attention")
+    p.add_argument("--checkpoint-updates", type=int, default=200)
+    p.add_argument("--no-submit", action="store_true", help="prepare the run folder only (e.g. to run on a rented GPU)")
     a = p.parse_args()
     store, root = Path(os.environ["PART_POLICY_STORE"]), Path(__file__).resolve().parents[2]
     manifest = json.loads((a.dataset / "manifest.json").read_text())
@@ -47,11 +51,15 @@ def main():
                for f in sorted((a.run / "source").rglob("*.py"))}
     plan = dict(task="nav_open_door", dataset=str(a.dataset.resolve()), model_preparation=str(Path(preparation).resolve()),
                 extra_path=str(a.extra_path.resolve()) if a.extra_path else None,
-                recipe=dict(epochs=1, accumulation=8, learning_rate=1e-4, rank=16, alpha=32, dropout=.05,
-                            warmup_updates=20, checkpoint_updates=200, seed=20261124), source_sha256=sources)
+                recipe=dict(epochs=a.epochs, accumulation=8, learning_rate=1e-4, rank=16, alpha=32, dropout=.05,
+                            warmup_updates=20, checkpoint_updates=a.checkpoint_updates, seed=20261124, targets=a.targets),
+                source_sha256=sources)
     (a.run / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     (a.run / "worker.sh").write_text(WORKER)
     run = str(a.run.resolve())
+    if a.no_submit:
+        print("prepared", run)
+        return
     job = subprocess.check_output(["sbatch", "--parsable", "--account=xna8aw_base", "--partition=gpu", "--gres=gpu:1",
         "--constraint=" + a.constraint, "--cpus-per-task=8", "--mem=" + a.mem, "--time=" + a.time, "--no-requeue",
         *(["--dependency=" + a.dependency] if a.dependency else []),

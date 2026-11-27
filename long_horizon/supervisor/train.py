@@ -29,6 +29,14 @@ class Recipe:
     warmup_updates: int = 20
     checkpoint_updates: int = 200
     seed: int = 20261124
+    # "attention": q/k/v/o only, which in Qwen3.5 exist in just the 8 full-attention layers.
+    # "all_linear": every language-model projection, including the 24 linear-attention layers and the MLPs.
+    targets: str = "attention"
+
+
+TARGETS = dict(attention=("q_proj", "k_proj", "v_proj", "o_proj"),
+               all_linear=("q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "out_proj",
+                           "gate_proj", "up_proj", "down_proj"))
 
 
 def sha(path):
@@ -161,7 +169,7 @@ def train(run):
     model = Qwen3_5ForConditionalGeneration.from_pretrained(ready["path"], local_files_only=True, dtype=torch.bfloat16,
                                                           device_map={"": 0}, attn_implementation="sdpa", disable_mmap=True)
     names = [n for n, m in model.named_modules() if isinstance(m, torch.nn.Linear) and "language_model" in n
-             and n.rsplit(".", 1)[-1] in ("q_proj", "k_proj", "v_proj", "o_proj")]
+             and n.rsplit(".", 1)[-1] in TARGETS[recipe.targets]]
     model = get_peft_model(model, LoraConfig(r=recipe.rank, lora_alpha=recipe.alpha, lora_dropout=recipe.dropout,
                                              target_modules=names, bias="none", task_type="CAUSAL_LM"))
     params = [p for n, p in model.named_parameters() if p.requires_grad]
