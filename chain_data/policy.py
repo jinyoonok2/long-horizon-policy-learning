@@ -1079,15 +1079,21 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                                                step=int(self.task.num_steps_taken()), contacts=self._robot_contacts()))
 
     def _robot_contacts(self, limit: int = 8) -> list[list]:
-        """Robot body -> other body pairs in contact now (pilot v5/v6: what holds the base back)."""
+        """Robot body -> other body pairs in contact now, incl. robot self-contacts ("self")."""
         model, data = self.task.env.current_model, self.task.env.current_data
         pairs: dict[tuple[str, str], float] = {}
         for i in range(data.ncon):
             contact = data.contact[i]
             bodies = [model.body(model.geom_bodyid[g]).name for g in (contact.geom1, contact.geom2)]
             robot = [b.startswith("robot_0/") for b in bodies]
-            if robot[0] == robot[1]:
-                continue  # self-contact or scene-only
+            if not robot[0] and not robot[1]:
+                continue  # scene-only
+            if robot[0] and robot[1]:
+                # Self-contact (arm on torso, base, other arm): v11 had 0.65-1.76 rad arm errors with no
+                # scene contact, and the URDF, MuJoCo joint and actuator ranges all match.
+                key = (bodies[0].removeprefix("robot_0/"), bodies[1].removeprefix("robot_0/"), "self")
+                pairs[key] = min(pairs.get(key, 0.0), float(contact.dist))
+                continue
             mine, other = (bodies[0], bodies[1]) if robot[0] else (bodies[1], bodies[0])
             # The body itself, not its root: a door's root holds both the static frame and the leaf.
             body = model.body(other).id
