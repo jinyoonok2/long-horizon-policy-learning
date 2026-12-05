@@ -20,8 +20,10 @@ COLLISION_LIMIT = 10
 
 class DoorTruth:
     """Simulator truth. Feeds labels, scoring and the teacher, never a packet."""
-    def __init__(self, sim_task, case, home, goal=None):
+    def __init__(self, sim_task, case, home, goal=None, arrival=None):
         self.task, self.case, self.home = sim_task, case, home
+        # Set (NavDP without the oracle alignment): arrival(pose) is the active navigation leg's own report.
+        self.arrival = arrival
         self.approach = np.asarray(case["approach_pose"], dtype=float)
         self.goal = self.approach if goal is None else np.asarray(goal, dtype=float)
         model = sim_task.env.mj_model
@@ -46,19 +48,25 @@ class DoorTruth:
         view = task.env.robots[0].robot_view
         arms = max(float(np.abs(view.get_move_group(a).joint_pos - self.home[a]).max()) for a in ("left_arm", "right_arm"))
         handle = np.asarray(task.get_door_handle_position())
-        return dict(base=pose.tolist(), ready=near(self.approach), at_goal=near(self.goal),
+        out = dict(base=pose.tolist(), ready=near(self.approach), at_goal=near(self.goal),
                     approach_distance_m=float(np.linalg.norm(pose[:2] - self.approach[:2])),
                     approach_yaw_error=float(abs(angle_delta(self.approach[2], pose[2]))),
                     handle_distance_m=float(np.linalg.norm(pose[:2] - handle[:2])),
+                    handle_bearing_rad=float(angle_delta(np.arctan2(*(handle[1::-1] - pose[1::-1])), pose[2])),
                     success=bool(task.judge_success()), opening_fraction=float(task.get_door_open_percentage()),
                     grasped=bool(task.handle_grasped()), arm_home_error=arms,
                     recovered=bool(arms <= HOME_TOLERANCE and not any(
                         c["obstacle_body"] for c in contacts if model.body(c["obstacle_body"]).id in self.target_bodies)),
                     outside_contacts=sorted({c["obstacle_body"] for c in outside})[:5])
+        if self.arrival is not None:
+            arrived = bool(self.arrival(pose))
+            out.update(arrival_at_goal=arrived, arrival_ready=arrived)
+        return out
 
 
 def run_case(case_path, checkpoint, output, make_supervisor, *, target_description="the door named in the instruction",
-             goal_offset=None, label="live", source_root=None):
+             goal_offset=None, label="live", source_root=None, navdp_model_root=None, navdp_align=True,
+             handle_locator=None):
     """`make_supervisor(truth_reader)` builds the supervisor; learned ones ignore it."""
     import torch
     from navigation_opening.missions import digest, load, save
@@ -97,10 +105,34 @@ def run_case(case_path, checkpoint, output, make_supervisor, *, target_descripti
             # None means no clear wrong parking pose exists: the episode runs unperturbed.
             before = np.asarray(route["pose_waypoints"][-2], dtype=float) if route else None
             goal, applied_offset = choose_offset(approach, goal_offset, target_free(sim, case["target"]), before)
-        truth = DoorTruth(sim, case, home, goal)
+        navigation = None
+        if navdp_model_root is not None:
+            from navigation_opening.navdp_training.model import load as load_navdp
+            navdp, _ = load_navdp(navdp_model_root, "cuda:0")
+            navdp.eval()
+            # One driver (and head camera) shared by every leg, clean and offset alike.
+            navigation = dict(model=navdp, zone=.5, align=navdp_align, cache={})
+            if navdp_align == "learned":
+                from .alignment.locator import HandleLocator
+                navigation["cache"]["locator"] = HandleLocator(handle_locator)
+        arrival = None
+        if navigation is not None and navdp_align is False:
+            def arrival(pose):
+                # Inside the current leg's zone (offset or clean goal); heading is free.
+                driver = navigation["cache"].get("driver")
+                return driver is not None and np.linalg.norm(pose[:2] - driver.approach[:2]) <= navigation["zone"]
+        elif navigation is not None and navdp_align in ("handle", "learned"):
+            def arrival(pose):
+                # At the pose facing the handle that this leg chose on entering its zone.
+                from navigation_opening.native import angle_delta
+                driver = navigation["cache"].get("driver")
+                goal = None if driver is None else driver.zone_target
+                return bool(goal is not None and np.linalg.norm(pose[:2] - goal[:2]) <= READY_M
+                            and abs(angle_delta(goal[2], pose[2])) <= READY_RAD)
+        truth = DoorTruth(sim, case, home, goal, arrival=arrival)
         # The offset applies to the first navigation only; a retry is clean.
-        factories = door_factories(sim, case, checkpoint, home, route)
-        offset_factories = door_factories(sim, case, checkpoint, home, route, approach=goal)
+        factories = door_factories(sim, case, checkpoint, home, route, navigation=navigation)
+        offset_factories = door_factories(sim, case, checkpoint, home, route, approach=goal, navigation=navigation)
         legs = dict(count=0)
 
         def navigate():
@@ -114,7 +146,19 @@ def run_case(case_path, checkpoint, output, make_supervisor, *, target_descripti
                        applied_offset=applied_offset,
                        supervisor=supervisor.profile, model_called=supervisor.model_called,
                        privileged_supervisor=bool(supervisor.privileged), device=device, checkpoint=str(checkpoint),
-                       navigation="assisted A* (map and pose)", opening="pretrained MolmoBot, simulator-derived point",
+                       navigation=(("NavDP pretrained (head RGB-D and goal pose, no map)"
+                                    + {True: "", False: "; no final alignment, stops inside 0.5 m",
+                                       "handle": "; inside 0.5 m turns to face the handle from 1.2-1.5 m "
+                                                 "(simulator handle position)",
+                                       "learned": "; inside 0.5 m turns to face the handle from 1.2-1.5 m "
+                                                  f"(handle located from the head camera by {handle_locator})"}[navdp_align])
+                                   if navigation else "assisted A* (map and pose)"),
+                       arrival=({False: "position within 0.5 m of the navigation goal, heading free",
+                                 "handle": "pose within 8 cm and 0.12 rad of the handle-facing pose",
+                                 "learned": "pose within 8 cm and 0.12 rad of the estimated handle-facing pose"}[navdp_align]
+                                if truth.arrival is not None else "pose within 8 cm and 0.12 rad"),
+                       navdp_model_root=str(navdp_model_root) if navigation else None,
+                       opening="pretrained MolmoBot, simulator-derived point",
                        source_sha256={str(p.relative_to(Path(__file__).parent)): digest(p)
                                       for p in sorted(Path(__file__).parent.rglob("*.py"))})
         save(output / "receipt.json", plain(receipt))

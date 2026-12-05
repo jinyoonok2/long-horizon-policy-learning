@@ -84,7 +84,8 @@ class FixedSchedule:
         if skill == IDLE:
             return Decision("navigate")
         if skill == "navigate":
-            return Decision("open" if self.monitor()["at_goal"] else CONTINUE)
+            state = self.monitor()
+            return Decision("open" if state.get("arrival_at_goal", state["at_goal"]) else CONTINUE)
         if skill == "open":
             return Decision(CONTINUE if self.queries <= self.opening_queries else FINISH)
         return Decision(STOP)
@@ -108,5 +109,7 @@ class ArrivalHandoff:
     def choose(self, packet):
         if packet["current_skill"] == "navigate":
             state = self.monitor()
-            return Decision("open" if state["at_goal"] or state["ready"] else CONTINUE)
+            arrived = (state.get("arrival_at_goal", state["at_goal"])
+                       or state.get("arrival_ready", state["ready"]))
+            return Decision("open" if arrived else CONTINUE)
         return self.inner.choose(packet)

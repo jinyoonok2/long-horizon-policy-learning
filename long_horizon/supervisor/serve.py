@@ -16,7 +16,8 @@ from .choice import choose
 from .prompt import system
 
 
-GATED = ("open", "finish", "recover", STOP)
+# traverse (nav_open_pick) is the door-open report, gated like finish in nav_open_door.
+GATED = ("open", "finish", "recover", "traverse", STOP)
 
 
 def check_adapter(path, revision, task):

@@ -30,6 +30,7 @@ def main():
     p.add_argument("--mem", default="64G")
     p.add_argument("--extra-path", type=Path, help="extra Python packages, e.g. accelerated kernels")
     p.add_argument("--dependency")
+    p.add_argument("--task", default="nav_open_door")
     p.add_argument("--epochs", type=int, default=1)
     p.add_argument("--targets", choices=("attention", "all_linear"), default="attention")
     p.add_argument("--checkpoint-updates", type=int, default=200)
@@ -49,7 +50,7 @@ def main():
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests"))
     sources = {str(f.relative_to(a.run / "source")): hashlib.sha256(f.read_bytes()).hexdigest()
                for f in sorted((a.run / "source").rglob("*.py"))}
-    plan = dict(task="nav_open_door", dataset=str(a.dataset.resolve()), model_preparation=str(Path(preparation).resolve()),
+    plan = dict(task=a.task, dataset=str(a.dataset.resolve()), model_preparation=str(Path(preparation).resolve()),
                 extra_path=str(a.extra_path.resolve()) if a.extra_path else None,
                 recipe=dict(epochs=a.epochs, accumulation=8, learning_rate=1e-4, rank=16, alpha=32, dropout=.05,
                             warmup_updates=20, checkpoint_updates=a.checkpoint_updates, seed=20261124, targets=a.targets),

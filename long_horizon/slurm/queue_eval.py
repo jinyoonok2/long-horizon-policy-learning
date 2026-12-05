@@ -18,7 +18,7 @@ set -uo pipefail
 ulimit -c 0
 source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
 module load cuda/12.8.1 gcc/12.4.0
-export PYTHONPATH="$LH_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces" PYTHONUNBUFFERED=1
+export PYTHONPATH="$LH_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces${LH_EPISODE_EXTRA_PATH:+:$LH_EPISODE_EXTRA_PATH}" PYTHONUNBUFFERED=1
 cd "$LH_RUN/source"
 T=$SLURM_ARRAY_TASK_ID
 extra=()
@@ -35,7 +35,7 @@ if [[ -n "${LH_PREP:-}" ]]; then
     --model-preparation "$LH_PREP" ${LH_ADAPTER:+--adapter "$LH_ADAPTER"} ${LH_THRESHOLD:+--threshold "$LH_THRESHOLD"} ${LH_FINISH_THRESHOLD:+--finish-threshold "$LH_FINISH_THRESHOLD"} --output "$S" > "$S.log" 2>&1 &
   server=$!
   trap 'kill $server 2>/dev/null' EXIT
-  for i in $(seq 1200); do
+  for i in $(seq 3000); do  # two servers loading on one node can take over 20 min
     [[ -s "$S/ready.json" ]] && break
     kill -0 $server 2>/dev/null || { echo "model server exited"; exit 1; }
     sleep 1
@@ -48,7 +48,7 @@ count=$("$PART_PYTHON" -c 'import json,os;print(len(json.load(open(os.environ["L
 failed=0
 for ((e=0; e<count; e++)); do
   mapfile -t args < <("$PART_PYTHON" -c 'import json,os,sys;r=json.load(open(os.environ["LH_RUN"]+"/plan.json"));print("\n".join(r["episodes"][r["chunks"][int(os.environ["SLURM_ARRAY_TASK_ID"])][int(sys.argv[1])]]["args"]))' "$e")
-  out="${args[-1]}"
+  out=""; for ((k=0; k<${#args[@]}-1; k++)); do [[ "${args[k]}" == "--output" ]] && out="${args[k+1]}"; done
   if [[ -s "$out/status.json" ]]; then echo "exists: $out"; continue; fi
   "$PART_PYTHON" -u -m long_horizon run "${args[@]}" "${extra[@]}" || failed=$((failed+1))
 done
@@ -75,6 +75,12 @@ def main():
     p.add_argument("--finish-threshold", type=float, help="separate gate for finish")
     p.add_argument("--gpus", type=int, default=1, help="2: model server and episode on separate small GPUs")
     p.add_argument("--arrival-handoff", action="store_true", help="navigation arrival starts opening (qwen arm)")
+    p.add_argument("--navigation", choices=("astar", "navdp"), default="astar")
+    p.add_argument("--navdp-model-root", type=Path, help="pinned NavDP download (--navigation navdp)")
+    p.add_argument("--navdp-extra-path", type=Path, help="diffusers overlay for the episode process (--navigation navdp)")
+    p.add_argument("--navdp-no-align", action="store_true", help="NavDP without the final oracle-pose alignment")
+    p.add_argument("--navdp-align", choices=("approach", "none", "handle", "learned"), help="final NavDP alignment mode")
+    p.add_argument("--handle-locator", type=Path, help="locator.pt for --navdp-align learned")
     p.add_argument("--chunk", type=int, default=4)
     p.add_argument("--concurrent", type=int, default=10)
     p.add_argument("--time", default="06:00:00")
@@ -83,6 +89,8 @@ def main():
     p.add_argument("--dependency")
     p.add_argument("--submit", action="store_true")
     a = p.parse_args()
+    if a.navigation == "navdp" and not (a.navdp_model_root and a.navdp_extra_path):
+        raise SystemExit("--navigation navdp needs --navdp-model-root and --navdp-extra-path")
     if (a.arm == "qwen") != bool(a.model_preparation):
         raise SystemExit("A model is required for, and only for, the qwen arm")
     root = Path(__file__).resolve().parents[2]
@@ -94,6 +102,11 @@ def main():
     episodes = [dict(case_id=c, args=list(map(str, ["--case", found[c], "--checkpoint", checkpoint, "--arm", a.arm,
                                                      "--output", a.output.resolve() / f"{c}_{a.label}"]
                                          + (["--arrival-handoff"] if a.arrival_handoff else [])
+                                         + (["--navigation", "navdp", "--navdp-model-root", a.navdp_model_root.resolve()]
+                                            if a.navigation == "navdp" else [])
+                                         + (["--navdp-no-align"] if a.navdp_no_align else [])
+                                         + (["--navdp-align", a.navdp_align] if a.navdp_align else [])
+                                         + (["--handle-locator", a.handle_locator.resolve()] if a.handle_locator else [])
                                          + (["--perturb", "offset", *perturbation(c, "offset", a.seed)]
                                             if a.perturb == "offset" else []))))
                 for c in order]
@@ -117,11 +130,20 @@ def main():
     plan = dict(purpose="live evaluation", partition=a.partition, label=a.label, arm=a.arm, model=model, perturb=a.perturb, arrival_handoff=a.arrival_handoff,
                 decision="constrained command scoring" if model else "scripted",
                 available_starts=len(found), selection=f"sha256('{a.seed}:case') order, first {a.starts}",
-                navigation="assisted A* (oracle map, goal and pose)", opening="pretrained MolmoBot",
+                navigation=("NavDP pretrained (head RGB-D and goal pose, no map)"
+                            + ("; no final alignment, arrival = inside 0.5 m" if a.navdp_no_align else "")
+                            + ("; final alignment: face the handle from 1.2-1.5 m (simulator handle position)"
+                               if a.navdp_align == "handle" else "")
+                            + (f"; final alignment: face the handle from 1.2-1.5 m (handle located by {a.handle_locator})"
+                               if a.navdp_align == "learned" else "")
+                            if a.navigation == "navdp"
+                            else "assisted A* (oracle map, goal and pose)"), opening="pretrained MolmoBot",
                 episodes=episodes, chunks=chunks)
     (a.run / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     a.output.mkdir(parents=True, exist_ok=True)
     env = "ALL,LH_RUN=" + str(a.run.resolve())
+    if a.navigation == "navdp":
+        env += ",LH_EPISODE_EXTRA_PATH=" + str(a.navdp_extra_path.resolve())
     if model:
         env += ",LH_PREP=" + model["preparation"]
         if model["adapter"]:

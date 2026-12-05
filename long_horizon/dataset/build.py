@@ -19,7 +19,8 @@ def episode_rows(folder, task, partition, *, origin, rules=Rules()):
     queries = lines(folder / "inputs/queries.jsonl")
     truth = lines(folder / "privileged/truth.jsonl")
     rows, dropped = [], {}
-    for q, (command, reason) in zip(queries, label_episode(queries, truth, rules)):
+    after_open = "traverse" if task.name == "nav_open_pick" else "finish"
+    for q, (command, reason) in zip(queries, label_episode(queries, truth, rules, after_open)):
         if command is None:
             dropped[reason] = dropped.get(reason, 0) + 1
             continue

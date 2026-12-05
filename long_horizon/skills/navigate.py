@@ -1,4 +1,4 @@
-"""A* navigation. NavDP later implements the same three methods."""
+"""Navigation skills with one interface (activate / action / cancel): assisted A* or NavDP."""
 import numpy as np
 from .clearance import clear, target_free
 
@@ -85,3 +85,39 @@ class AStarNavigation:
 
     def cancel(self):
         self.mode = self.follower = self.executor = None
+
+
+class NavDPNavigation:
+    """Camera-based point-goal navigation with NavDP; no map.
+
+    NavDP sees a head RGB-D camera matched to its training renders and the goal pose in its own frame
+    (the goal comes from the task, not perception). Within `zone` metres a straight alignment completes
+    the approach, exactly as in the navigation-only evaluation (`evaluation/navigation.py`).
+    """
+    def __init__(self, task, target, approach, model, *, zone=.5, align=True, cache=None):
+        self.task, self.target, self.model, self.zone, self.align = task, target, model, zone, align
+        self.approach = np.asarray(approach, dtype=float)
+        self.cache = cache if cache is not None else {}
+        self.driver = None
+
+    def activate(self, observation):
+        from ..evaluation.navigation import NavDPDriver
+        driver = self.cache.get("driver")
+        if driver is None:
+            # Registers the NavDP head camera once per simulator.
+            driver = self.cache["driver"] = NavDPDriver(self.task, self.model, self.approach, self.zone)
+        # Every leg starts fresh toward its own goal.
+        driver.approach, driver.align = self.approach, self.align
+        driver.memory.clear()
+        driver.target, driver.steps, driver.zone_action = None, 0, None
+        driver.reset_zone()
+        driver.locator = self.cache.get("locator")
+        self.driver = driver
+
+    def action(self, observation):
+        if self.driver is None:
+            raise RuntimeError("Navigation not activated")
+        return self.driver.action(None)
+
+    def cancel(self):
+        self.driver = None

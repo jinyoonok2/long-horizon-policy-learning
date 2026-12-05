@@ -52,6 +52,25 @@ class LabelTests(unittest.TestCase):
         by = {a: c for a, (c, _) in zip(range(0, 401, 5), label_episode(*self.opening(400, flicker)))}
         self.assertEqual(by[300], "recover")
 
+    def test_chain_open_traverse_pick(self):
+        # open succeeds at 100, traverse reaches the pick pose at 300, the object is held from 600 on.
+        truth = [state(a, success=a >= 100, at_pick_pose=300 <= a < 400, picked=a >= 600) for a in range(0, 701)]
+        queries = ([query(a, "open", a, 1) for a in range(0, 101, 5)]
+                   + [query(a, "traverse", a - 100, 2) for a in range(105, 301, 5)]
+                   + [query(a, "pick", a - 300, 3) for a in range(305, 601, 5)])
+        by = {q["meta"]["action_count"]: c for q, (c, _) in zip(queries, label_episode(queries, truth, after_open="traverse"))}
+        self.assertEqual((by[95], by[100]), ("continue", "traverse"))
+        self.assertEqual((by[295], by[300]), ("continue", "pick"))
+        self.assertEqual((by[595], by[600]), ("continue", "finish"))
+
+    def test_failed_pick_continues_then_stops(self):
+        truth = [state(a, at_pick_pose=True, picked=False) for a in range(0, 501)]
+        queries = [query(a, "pick", a, 1) for a in range(0, 501, 5)]
+        by = {q["meta"]["action_count"]: c for q, (c, _) in zip(queries, label_episode(queries, truth, after_open="traverse"))}
+        self.assertEqual(by[100], "continue")
+        self.assertIsNone(by[300])
+        self.assertEqual(by[400], "stop")
+
     def test_short_failed_attempt_is_dropped(self):
         truth = [state(a) for a in range(0, 101)]
         self.assertEqual({c for c, _ in label_episode(*self.opening(100, truth))}, {None})

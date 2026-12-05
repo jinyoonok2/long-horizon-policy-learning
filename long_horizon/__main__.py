@@ -21,6 +21,16 @@ def main():
                    help="environment perturbation for any supervisor: the first navigation parks at --goal-offset")
     r.add_argument("--arrival-handoff", action="store_true",
                    help="qwen arm: the navigation arrival report starts opening; Qwen decides everything else")
+    r.add_argument("--navigation", choices=("astar", "navdp"), default="astar",
+                   help="navigation skill: assisted A* (map) or pretrained NavDP (camera, no map)")
+    r.add_argument("--navdp-model-root", type=Path, help="pinned NavDP download (required for --navigation navdp)")
+    r.add_argument("--navdp-no-align", action="store_true",
+                   help="NavDP stops inside its 0.5 m goal zone without the straight oracle-pose alignment")
+    r.add_argument("--handle-locator", type=Path, help="locator.pt for --navdp-align learned")
+    r.add_argument("--navdp-align", choices=("approach", "none", "handle", "learned"),
+                   help="inside NavDP's 0.5 m zone: straight to the oracle approach pose (default), hold still "
+                        "(= --navdp-no-align), or face the handle from 1.2-1.5 m (simulator handle position, or "
+                        "'learned': located from the head camera by --handle-locator)")
     r.add_argument("--model")
     r.add_argument("--base-url")
     a = p.parse_args()
@@ -42,7 +52,13 @@ def main():
                            recoveries=0 if a.arm == "fixed" else 2, dwell=0 if a.arm == "fixed" else 3,
                            early_distance_m=a.early_distance if a.arm == "early" else None,
                            accept_goal=a.arm == "offset")
+    if a.navigation == "navdp" and a.navdp_model_root is None:
+        raise SystemExit("--navigation navdp needs --navdp-model-root")
     result = run_case(a.case, a.checkpoint, a.output, supervisor, label=a.arm,
+                      navdp_model_root=a.navdp_model_root if a.navigation == "navdp" else None,
+                      handle_locator=a.handle_locator,
+                      navdp_align={"approach": True, "none": False, "handle": "handle", "learned": "learned"}[
+                          a.navdp_align or ("none" if a.navdp_no_align else "approach")],
                       goal_offset=tuple(a.goal_offset) if a.arm == "offset" or a.perturb == "offset" else None)
     print(json.dumps({k: v for k, v in result.items() if k != "events"}, indent=2, default=str))
 

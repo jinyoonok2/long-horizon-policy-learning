@@ -33,6 +33,24 @@ def square(frame, size, interpolation):
     return cv2.resize(frame[top:top + side, left:left + side], (size, size), interpolation=interpolation)
 
 
+# MolmoBot's door data places the base 1.0-1.5 m from the door's leaf body, facing it (+-0.25 rad). Our 50
+# recorded approach poses lie 1.00-1.51 m from the handle (10th percentile 1.19, median 1.42) and face it to
+# within 15 degrees (handle located by trilateration from recorded handle distances).
+HANDLE_RANGE = (1.2, 1.5)
+
+
+def facing_pose(current, handle, distance=HANDLE_RANGE):
+    """Base pose on the line from the handle through the robot, clipped into `distance`, facing the handle."""
+    handle = np.asarray(handle, float)[:2]
+    away = np.asarray(current[:2], float) - handle
+    length = float(np.linalg.norm(away))
+    if length < 1e-6:
+        raise ValueError("Robot is at the handle position")
+    xy = handle + away / length * float(np.clip(length, *distance))
+    to = handle - xy
+    return np.r_[xy, np.arctan2(to[1], to[0])]
+
+
 class NavDPDriver:
     def __init__(self, sim, model, approach, zone):
         from molmo_spaces.env.camera_manager import RobotMountedCamera
@@ -41,27 +59,69 @@ class NavDPDriver:
         registry.add_camera(RobotMountedCamera("navdp_head", up_axis="z", **TRAINING_CAMERA))
         self.memory = deque(maxlen=MEMORY)
         self.target, self.steps, self.zone_action, self.calls = None, 0, None, 0
+        # Inside the zone: True drives straight to the oracle approach pose, False holds still, "handle" turns to
+        # face the door handle from HANDLE_RANGE metres (the placement rule of MolmoBot's door data generation)
+        # using the simulator's handle position, "learned" does the same with the handle located by `locator`.
+        self.align, self.zone_target, self.locator = True, None, None
+        self.in_zone, self.zone_entry, self.handle_estimates, self.search = False, None, [], 0
+        self.alignment_log = []
 
-    def frame(self):
+    def reset_zone(self):
+        self.in_zone, self.zone_target, self.zone_entry, self.handle_estimates, self.search = False, None, None, [], 0
+        self.alignment_log = []
+
+    def learned_target(self, current):
+        """Locate the handle from the head camera, average estimates in the world frame, face it from the entry line."""
+        if self.zone_entry is None:
+            self.zone_entry = current.copy()
+        if self.zone_target is None or self.steps % STRIDE == 0:
+            rgb, depth = self.raw()
+            xy, p = self.locator(rgb, depth)
+            c, s = np.cos(current[2]), np.sin(current[2])
+            world = current[:2] + np.array([c * xy[0] - s * xy[1], s * xy[0] + c * xy[1]])
+            self.alignment_log.append(dict(action=self.steps, base=current.tolist(), handle=world.tolist(), p=p))
+            if p >= .5:
+                self.handle_estimates.append(world)
+            if self.handle_estimates:
+                self.zone_target = facing_pose(self.zone_entry, np.mean(self.handle_estimates, axis=0))
+        self.steps += 1
+        if self.zone_target is not None:
+            return self.zone_target
+        # Handle not in view yet: turn in place (at most one full turn, then hold).
+        self.search += 1
+        return current + np.array([0., 0., .1]) if self.search <= 63 else current
+
+    def raw(self):
+        """Square head RGB (uint8) and depth in metres (0 where invalid), as NavDP and the handle locator see them."""
         import cv2
         env = self.sim.env
         env.camera_manager.registry.update_all_cameras(env)
         rgb = np.asarray(env.render_rgb_frame("navdp_head"))
         depth = np.asarray(env.render_depth_frame("navdp_head"), dtype=np.float32)
         rgb = square(rgb, SIZE, cv2.INTER_AREA)
-        depth = square(depth, SIZE, cv2.INTER_NEAREST)
-        image = np.ascontiguousarray(rgb[..., ::-1]).astype(np.float32) / 255.  # BGR/255, as trained
-        depth = depth.copy()
+        depth = square(depth, SIZE, cv2.INTER_NEAREST).copy()
         depth[(depth < .1) | (depth > 5) | ~np.isfinite(depth)] = 0
+        return rgb, depth
+
+    def frame(self):
+        rgb, depth = self.raw()
+        image = np.ascontiguousarray(rgb[..., ::-1]).astype(np.float32) / 255.  # BGR/255, as trained
         return image, depth[..., None]
 
     def action(self, actions):
         from navigation_opening.native import base_xyyaw, relative_base_action
         current = base_xyyaw(self.sim)
-        if np.linalg.norm(current[:2] - self.approach[:2]) <= self.zone:
-            if self.zone_action is None:
-                self.zone_action = actions
-            return relative_base_action(current, self.approach)
+        # Once inside the zone the leg stays in its final alignment, even if the handle-facing pose lies outside.
+        if self.in_zone or np.linalg.norm(current[:2] - self.approach[:2]) <= self.zone:
+            if not self.in_zone:
+                self.in_zone, self.zone_action = True, actions
+            if self.align == "handle":
+                if self.zone_target is None:
+                    self.zone_target = facing_pose(current, np.asarray(self.sim.get_door_handle_position(), float))
+                return relative_base_action(current, self.zone_target)
+            if self.align == "learned":
+                return relative_base_action(current, self.learned_target(current))
+            return relative_base_action(current, self.approach if self.align else current)
         if self.steps % STRIDE == 0:
             image, depth = self.frame()
             self.memory.append(image)

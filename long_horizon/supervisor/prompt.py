@@ -27,9 +27,12 @@ def messages(packet, task, *, root=None, wire=False, image_max_side=448):
             if isinstance(value, str):
                 if root is None:
                     raise ValueError("A dataset root is required for image files")
-                path = (Path(root) / value).resolve()
-                if not path.is_relative_to(Path(root).resolve()):
+                # Relative paths only, without "..": a dataset root may link to image folders (nav_open_pick mixes
+                # the door dataset and the chain episodes through two links), so symlinks are not resolved here.
+                relative = Path(value)
+                if relative.is_absolute() or ".." in relative.parts:
                     raise ValueError("Image outside dataset")
+                path = Path(root) / relative
                 with Image.open(path) as source:
                     image = source.convert("RGB")
             else:

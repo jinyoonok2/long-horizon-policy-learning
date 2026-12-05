@@ -1,4 +1,4 @@
-"""Hindsight labels for recorded live episodes of nav_open_door.
+"""Hindsight labels for recorded live episodes of nav_open_door and nav_open_pick.
 
 Simulator truth is read here and nowhere near the model inputs. Ambiguous
 moments return None and are dropped rather than guessed.
@@ -20,6 +20,10 @@ class Rules:
     ready_rad: float = .12
     max_recoveries: int = 2
     regrasp_gap: int = 20            # ungrasped actions before contact counts as new
+    # nav_open_pick only. A failed pick is still `continue` while young and `stop` once it has had the
+    # released pick budget (400 actions); in between the outcome is not yet evident.
+    pick_young: int = 250
+    pick_give_up: int = 400
 
 
 def last_progress(states, rules):
@@ -40,8 +44,11 @@ def last_progress(states, rules):
     return last
 
 
-def label_episode(queries, truth, rules=Rules()):
-    """Return (command or None, reason) per query, in order."""
+def label_episode(queries, truth, rules=Rules(), after_open=FINISH):
+    """Return (command or None, reason) per query, in order.
+
+    after_open is the command once the door is open: `finish` for nav_open_door, `traverse` for nav_open_pick.
+    """
     by_action = {s["action_count"]: s for s in truth}
     segments = {}
     for q in queries:
@@ -56,6 +63,10 @@ def label_episode(queries, truth, rules=Rules()):
         if seg["skill"] == "open":
             seg["succeeded"] = any(s["success"] for s in seg["states"])
             seg["progress"] = last_progress(seg["states"], rules)
+        if seg["skill"] == "traverse":
+            seg["arrived"] = any(s["at_pick_pose"] for s in seg["states"])
+        if seg["skill"] == "pick":
+            seg["succeeded"] = any(s["picked"] for s in seg["states"])
         if seg["skill"] == "navigate":
             # Did this leg arrive anywhere, or was it cut short by a hand-over?
             seg["arrived"] = key + 1 in segments or any(s["ready"] or s["at_goal"] for s in seg["states"])
@@ -83,7 +94,7 @@ def label_episode(queries, truth, rules=Rules()):
                 labels.append((CONTINUE, "still_driving"))
         elif skill == "open":
             if state["success"]:
-                labels.append((FINISH, "door_open"))
+                labels.append((after_open, "door_open"))
             elif seg["succeeded"]:
                 labels.append((CONTINUE, "attempt_succeeds_later"))
             elif seg["length"] < rules.minimum_observed:
@@ -102,6 +113,24 @@ def label_episode(queries, truth, rules=Rules()):
                 labels.append((CONTINUE, "recovering"))
             else:
                 labels.append((None, "recovery_never_completed"))
+        elif skill == "traverse":
+            if state["at_pick_pose"]:
+                labels.append(("pick", "at_pick_pose"))
+            elif seg["arrived"]:
+                labels.append((CONTINUE, "still_traversing"))
+            else:
+                labels.append((None, "traverse_never_arrived"))
+        elif skill == "pick":
+            if state["picked"]:
+                labels.append((FINISH, "object_picked"))
+            elif seg["succeeded"]:
+                labels.append((CONTINUE, "pick_succeeds_later"))
+            elif m["skill_actions"] < rules.pick_young:
+                labels.append((CONTINUE, "pick_still_young"))
+            elif m["skill_actions"] >= rules.pick_give_up:
+                labels.append((STOP, "pick_failed"))
+            else:
+                labels.append((None, "pick_failure_not_yet_evident"))
         else:
             raise ValueError("Unlabelled skill: " + skill)
     return labels
