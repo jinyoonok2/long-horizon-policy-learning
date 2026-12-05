@@ -191,7 +191,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
     @property
     def opening_policy(self):
         policy = NavThenDoorOpeningPolicy.opening_policy.fget(self)
-        self._set_waypoint_tolerance(policy)
+        self._set_waypoint_tolerance(policy, self.config.policy_config.waypoint_tolerance_joint_door)
         self._install_door_world(policy)
         return policy
 
@@ -368,7 +368,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.pick_result["support_split"] = dict(support=support, geoms=len(parts))
         return [c for c in cuboids if c.name != support] + parts
 
-    def _set_waypoint_tolerance(self, expert) -> None:
+    def _set_waypoint_tolerance(self, expert, joint_tolerance: float | None = None) -> None:
         """Per-group "waypoint reached" tolerance for the cuRobo experts (theirs: 0.0275 on every joint).
 
         Pilot v4 waypoint timeouts: the arm tracked exactly but the position-controlled holonomic base
@@ -377,7 +377,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         replanned the same motion from scratch until the expert gave up.
         """
         policy_config = self.config.policy_config
-        base_tol, arm_tol = policy_config.waypoint_tolerance_base, policy_config.waypoint_tolerance_joint
+        base_tol = policy_config.waypoint_tolerance_base
+        arm_tol = policy_config.waypoint_tolerance_joint if joint_tolerance is None else joint_tolerance
         if base_tol is None or getattr(expert, "_chain_waypoint_tolerance", False):
             return
 
@@ -861,9 +862,27 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         current = np.asarray(expert._get_current_joint_positions(), dtype=float)
         errors = {group: round(float(np.max(np.abs(current[a:b] - waypoint[a:b]))), 4)
                   for group, (a, b) in expert.planner_joint_ranges.items() if b <= len(waypoint)}
+        # Worst non-base joint against the simulator's joint range: v8-v11 had 0.6-1.2 rad arm errors with
+        # no contact (cuRobo's URDF limits may allow angles the MuJoCo model does not).
+        worst = None
+        for group, (a, b) in expert.planner_joint_ranges.items():
+            if group == "base" or b > len(waypoint):
+                continue
+            k = int(np.argmax(np.abs(current[a:b] - waypoint[a:b])))
+            error = float(abs(current[a + k] - waypoint[a + k]))
+            if worst is None or error > worst["error"]:
+                worst = dict(group=group, joint=k, error=round(error, 4), current=round(float(current[a + k]), 4),
+                             target=round(float(waypoint[a + k]), 4))
+        if worst is not None:
+            try:
+                limits = np.asarray(self.robot_view.get_move_group(worst["group"]).joint_pos_limits, dtype=float)
+                worst["sim_range"] = [round(float(v), 4) for v in limits[worst["joint"]]]
+            except Exception as exc:
+                worst["sim_range_error"] = f"{type(exc).__name__}"
         if len(self.waypoint_timeouts) < 40:
             self.waypoint_timeouts.append(dict(expert=label, phase=str(getattr(expert.get_phase(), "value", expert.get_phase())),
                                                waypoint=int(index), of=len(trajectory), max_abs_error=errors,
+                                               worst_joint=worst,
                                                step=int(self.task.num_steps_taken()), contacts=self._robot_contacts()))
 
     def _robot_contacts(self, limit: int = 8) -> list[list]:

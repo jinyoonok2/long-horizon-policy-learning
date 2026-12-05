@@ -140,6 +140,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     door_max_steps: int = 1000  # cap on door-opening steps (expert recovery loops)
     waypoint_tolerance_base: float | None = 0.06  # x, y [m] and yaw [rad]; None = experts' 0.0275
     waypoint_tolerance_joint: float = 0.05  # torso and arm joints [rad]
+    # Door expert: pulling or pushing the leaf, the arm stayed 0.05-0.09 rad behind (v9/v10 houses 4, 15,
+    # 17, 25 and every ablation of house 4) and each lag ended in a replan of the same motion.
+    waypoint_tolerance_joint_door: float = 0.10
     block_door_leaf: bool = True  # opened leaf as A* obstacle for the second navigation
     pass_door: bool = True  # after the door: A* to a point in front of the doorway, then straight through
     pass_door_offsets_m: tuple[float, ...] = (0.6, 0.45)  # entry/exit distance from the doorway centre
