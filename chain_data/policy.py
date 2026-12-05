@@ -445,7 +445,24 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         if len(self.waypoint_timeouts) < 40:
             self.waypoint_timeouts.append(dict(expert=label, phase=str(getattr(expert.get_phase(), "value", expert.get_phase())),
                                                waypoint=int(index), of=len(trajectory), max_abs_error=errors,
-                                               step=int(self.task.num_steps_taken())))
+                                               step=int(self.task.num_steps_taken()), contacts=self._robot_contacts()))
+
+    def _robot_contacts(self, limit: int = 8) -> list[list]:
+        """Robot body -> other body pairs in contact now (pilot v5/v6: what holds the base back)."""
+        model, data = self.task.env.current_model, self.task.env.current_data
+        pairs: dict[tuple[str, str], float] = {}
+        for i in range(data.ncon):
+            contact = data.contact[i]
+            bodies = [model.body(model.geom_bodyid[g]).name for g in (contact.geom1, contact.geom2)]
+            robot = [b.startswith("robot_0/") for b in bodies]
+            if robot[0] == robot[1]:
+                continue  # self-contact or scene-only
+            mine, other = (bodies[0], bodies[1]) if robot[0] else (bodies[1], bodies[0])
+            root = model.body(model.body_rootid[model.body(other).id]).name
+            key = (mine.removeprefix("robot_0/"), root)
+            pairs[key] = min(pairs.get(key, 0.0), float(contact.dist))
+        ranked = sorted(pairs.items(), key=lambda item: item[1])[:limit]
+        return [[mine, other, round(dist, 4)] for (mine, other), dist in ranked]
 
     def _safe_record_timeout(self, expert, label: str) -> None:
         try:

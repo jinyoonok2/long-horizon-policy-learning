@@ -119,7 +119,7 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
     output_dir: Path = Path("/tmp/nav_door_pick_unset")
     camera_config: RBY1HeadDepthCameraSystem = Field(default_factory=RBY1HeadDepthCameraSystem)
     policy_config: ChainPolicyConfig | None = None
-    pick_fixed_base: bool = True  # pick expert plans the arm only (see fixed_base_urdf)
+    pick_fixed_base: bool = False  # True: pick expert plans the arm only (v6: then no plan reached the objects)
     task_sampler_config: NavDoorPickTaskSamplerConfig = NavDoorPickTaskSamplerConfig(
         task_sampler_class=NavDoorPickTaskSampler, samples_per_house=2)
     task_config: NavDoorPickTaskConfig = NavDoorPickTaskConfig(task_cls=NavDoorPickTask)
