@@ -52,6 +52,8 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     approach_relaxed_m: float = 0.15
     approach_relaxed_rad: float = 0.2
     approach_max_steps: int = 60
+    approach_turn_first_rad: float = 0.2  # larger yaw error: rotate in place before translating
+    pre_approach_offsets_m: tuple[float, ...] = (0.35, 0.25, 0.15)  # first free one is the A* goal
     door_max_steps: int = 1000  # cap on door-opening steps (expert recovery loops)
     block_door_leaf: bool = True  # opened leaf as A* obstacle for the second navigation
     door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable

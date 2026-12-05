@@ -118,6 +118,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.door_result: dict[str, Any] = {}
         self.pick_result: dict[str, Any] = {}
         self.approach_error: dict[str, float] = {}
+        self.waypoint_timeouts: list[dict[str, Any]] = []
+        self.timeout_record_error: str | None = None
         self._stage_counter = 0
         self._door_phases_checked = False
         self.nav_policy.goal_override = None
@@ -162,7 +164,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     failure_reason=self.failure_reason, stage_steps=dict(self.stage_steps),
                     stage_entry_step=dict(self.stage_entry_step),
                     door_result=self.door_result, pick_result=self.pick_result,
-                    approach_error=self.approach_error)
+                    approach_error=self.approach_error, waypoint_timeouts=self.waypoint_timeouts,
+                    timeout_record_error=self.timeout_record_error)
 
     def get_info(self) -> dict:
         info = super().get_info()
@@ -232,6 +235,9 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.door_result = dict(opened=opened, open_fraction=float(self.task.get_door_open_percentage()),
                                 navigation_succeeded=self.navigation_succeeded,
                                 **{k: v for k, v in door_action.items() if np.isscalar(v) or v is None})
+        if self._opening_policy is not None:
+            self.door_result["planning_failures"] = int(getattr(self._opening_policy, "planning_failures", 0))
+            self.door_result["replans"] = int(getattr(self._opening_policy, "retry_count", 0))
         self._release_experts()  # the door expert is not used again
         if not opened:
             if self.navigation_succeeded is False and "handoff_success" not in door_action:
@@ -240,6 +246,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 reason = "handoff_failed"
             elif door_action.get("opening_success") is False:
                 reason = "opening_planner_failed"
+            elif self.door_result.get("planning_failures", 0) > 0:
+                reason = "door_planning_failed"  # expert stops after repeated cuRobo failures
             else:
                 reason = "door_not_open"
             return self._fail(ChainStage.DOOR_OPENING, reason)
@@ -316,9 +324,27 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 self.pick_result["door_leaf_error"] = f"{type(exc).__name__}: {exc}"[:300]
         z = float(self.robot_view.base.pose[2, 3])
         yaw = approach[2]
+        # Drive to a point behind the approach pose on the line facing the object, turn there and
+        # finish straight ahead: the arms stick out in front of the 0.35 m safety radius, and turning
+        # next to furniture jammed them against it (pilot v3, house 3: 0.17 m / 0.62 rad short).
+        goal = approach[:2]
+        self.pick_result["pre_approach_offset_m"] = 0.0
+        heading = np.array([np.cos(yaw), np.sin(yaw)])
+        for offset in self.config.policy_config.pre_approach_offsets_m:
+            candidate = approach[:2] - offset * heading
+            if self._grid_free(candidate, z):
+                goal = candidate
+                self.pick_result["pre_approach_offset_m"] = float(offset)
+                break
         quat = np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
-        self.nav_policy.goal_override = (np.array([approach[0], approach[1], z]), quat)
+        self.nav_policy.goal_override = (np.array([goal[0], goal[1], z]), quat)
         self._enter(ChainStage.NAVIGATE_OBJECT)
+
+    def _grid_free(self, xy: np.ndarray, z: float) -> bool:
+        planner = self.nav_policy.nav_planner
+        grid = planner.downscaled_grid  # True = free for the base centre (safety radius applied)
+        r, c = planner.discretize_location(np.array([xy[0], xy[1], z]))
+        return bool(0 <= r < grid.shape[0] and 0 <= c < grid.shape[1] and grid[r, c])
 
     def _approach_error(self) -> tuple[float, float]:
         approach = np.asarray(self.config.task_config.pick_approach_pose, dtype=float)
@@ -359,11 +385,42 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             delta = delta / norm * policy_config.approach_step_m
         dyaw = float(np.clip(self._normalize_angle(approach[2] - yaw), -policy_config.approach_step_rad,
                              policy_config.approach_step_rad))
+        if yaw_error > policy_config.approach_turn_first_rad:
+            delta = np.zeros(2)  # turn in place first, then drive straight to the approach pose
         # The base is position-controlled in joint space (holonomic x, y, yaw joints): keep the yaw
         # target continuous with the current joint value so the base never turns the long way round.
         yaw_joint = float(np.asarray(self.robot_view.get_move_group("base").joint_pos, dtype=float)[2])
         self._stage_counter += 1
         return {"base": np.array([xy[0] + delta[0], xy[1] + delta[1], yaw_joint + dyaw])}
+
+    def _record_timeout(self, expert, label: str) -> None:
+        """Before a step that will time out on a waypoint, record the joint error per move group.
+
+        Pilot v3: waypoint timeouts were the most common expert failure (26, door and pick); cuRobo
+        plans succeeded but execution stalled on the same waypoint at every replan. A waypoint
+        covers base, torso and arm joints, so the error per group shows what is held back.
+        """
+        if expert is None:
+            return
+        trajectory = getattr(expert, "planned_trajectory", None)
+        max_steps = getattr(expert.config.policy_config, "max_steps_per_waypoint", 100)
+        if trajectory is None or expert.steps_spent_in_waypoint != max_steps - 1:
+            return
+        index = min(expert.trajectory_index, len(trajectory) - 1)
+        waypoint = np.asarray(trajectory[index], dtype=float)
+        current = np.asarray(expert._get_current_joint_positions(), dtype=float)
+        errors = {group: round(float(np.max(np.abs(current[a:b] - waypoint[a:b]))), 4)
+                  for group, (a, b) in expert.planner_joint_ranges.items() if b <= len(waypoint)}
+        if len(self.waypoint_timeouts) < 40:
+            self.waypoint_timeouts.append(dict(expert=label, phase=str(getattr(expert.get_phase(), "value", expert.get_phase())),
+                                               waypoint=int(index), of=len(trajectory), max_abs_error=errors,
+                                               step=int(self.task.num_steps_taken())))
+
+    def _safe_record_timeout(self, expert, label: str) -> None:
+        try:
+            self._record_timeout(expert, label)
+        except Exception as exc:  # diagnostics must not end the chain
+            self.timeout_record_error = f"{type(exc).__name__}: {exc}"[:200]
 
     def _pick_action(self, observation):
         try:
@@ -373,6 +430,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 self._pick_policy = pick_config.policy_config.policy_cls(pick_config, self.task)
                 self._pick_policy.reset()  # pick data generation resets the expert after creating it
                 check_phase_names(self._pick_policy.get_all_phases(), PICK_PHASES, "pick")
+            self._safe_record_timeout(self._pick_policy, "pick")
             action = self._pick_policy.get_action(observation)
         except Exception as exc:  # the expert's own failures end the chain; the record keeps the message
             message = str(exc)
@@ -409,6 +467,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                                         open_fraction=float(self.task.get_door_open_percentage()),
                                         navigation_succeeded=self.navigation_succeeded)
                 return self._fail(ChainStage.DOOR_OPENING, "door_timeout")
+            if self.current_phase == NavThenDoorOpeningPhase.DOOR_OPENING:
+                self._safe_record_timeout(self._opening_policy, "door")
             action = super().get_action(observation)
             if self._opening_policy is not None and not self._door_phases_checked:
                 check_phase_names(self._opening_policy.get_all_phases(), DOOR_PHASES, "door")
