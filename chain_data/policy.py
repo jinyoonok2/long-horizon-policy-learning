@@ -394,12 +394,37 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             if overlap:
                 self.pick_result["start_overlap_dropped"] = overlap[:8]
                 cuboids = [c for c in cuboids if c.name not in set(overlap)]
+            if policy_config.pick_world_exclude_target:
+                # Pregrasp = a grasp checked against the object's mesh, backed off 2 cm. The target's AABB
+                # contains the fingers of most side grasps, so cuRobo found no IK (pick-only c: IK_FAIL
+                # in 11 of 15 trials; the same tasks planned without a world).
+                target = self.config.task_config.pickup_obj_name
+                if any(c.name == target for c in cuboids):
+                    cuboids = [c for c in cuboids if c.name != target]
+                    self.pick_result["target_excluded"] = True
             if policy_config.base_obstacles:
                 try:
                     cuboids += [Cuboid(**c) for c in self._base_slabs(True, self.pick_result)]
                 except Exception as exc:  # plan with the server's list; recorded
                     log.exception("[CHAIN] pick base obstacles failed")
                     self.pick_result["base_obstacle_error"] = f"{type(exc).__name__}: {exc}"[:300]
+            if policy_config.pick_drop_start_penetrations:
+                # After contact during execution (pick-only c house 15: a finger 1.3 cm into the vase next
+                # to the target) every replan started in collision (INVALID_START_STATE_WORLD_COLLISION).
+                try:
+                    arm = np.asarray(self.robot_view.get_move_group(f"{expert.arm_side}_arm").joint_pos, dtype=float)
+                    start = np.concatenate([np.zeros(3), arm])  # as the expert's planning start (base frame)
+                    hits = [(d, n) for d, n, _ in self._sphere_cuboid_distances(expert.planner, start, cuboids)
+                            if d < -policy_config.pick_start_penetration_m]
+                    if hits:
+                        drop = {n for _, n in hits}
+                        cuboids = [c for c in cuboids if c.name not in drop]
+                        dropped = self.pick_result.setdefault("start_penetration_dropped", [])
+                        if len(dropped) < 12:
+                            dropped.append([[n, round(d, 4)] for d, n in sorted(hits)][:4])
+                except Exception as exc:  # plan with the full world; recorded
+                    log.exception("[CHAIN] start penetration check failed")
+                    self.pick_result["start_penetration_error"] = f"{type(exc).__name__}: {exc}"[:300]
             world = WorldConfig(cuboid=cuboids)
             expert.planner.motion_gen.update_world(world)
             expert.planner.world_config = world
@@ -471,7 +496,6 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         """cuRobo's start-state check, and the world cuboids the start spheres penetrate (deepest first)."""
         import torch
         from curobo.types.robot import JointState
-        from scipy.spatial.transform import Rotation
 
         motion_gen = planner.motion_gen
         position = planner.tensor_args.to_device(torch.tensor([list(joint_position)], dtype=torch.float32))
@@ -479,6 +503,22 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         state = state.get_ordered_joint_state(motion_gen.kinematics.joint_names)
         valid, status = motion_gen.check_start_state(state)
         out = dict(start_valid=bool(valid), start_status=str(getattr(status, "name", status)))
+        worst = [(round(d, 4), n, link) for d, n, link in
+                 self._sphere_cuboid_distances(planner, joint_position, getattr(self, "_pick_cuboids", [])) if d < 0.02]
+        out["start_penetrations"] = [[name, link, depth] for depth, name, link in sorted(worst)[:6]]
+        return out
+
+    @staticmethod
+    def _sphere_cuboid_distances(planner, joint_position, cuboids) -> list[tuple[float, str, str]]:
+        """Per cuboid: smallest signed distance (m) from the robot's cuRobo spheres, name, closest link."""
+        import torch
+        from curobo.types.robot import JointState
+        from scipy.spatial.transform import Rotation
+
+        motion_gen = planner.motion_gen
+        position = planner.tensor_args.to_device(torch.tensor([list(joint_position)], dtype=torch.float32))
+        state = JointState.from_position(position, joint_names=planner.joint_names)
+        state = state.get_ordered_joint_state(motion_gen.kinematics.joint_names)
         spheres = motion_gen.kinematics.get_state(state.position).link_spheres_tensor.view(-1, 4).cpu().numpy()
         names = {}
         try:
@@ -487,9 +527,9 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             names = {i: index_to_name.get(int(l), str(int(l))) for i, l in enumerate(kin.link_sphere_idx_map.cpu().numpy())}
         except Exception:
             pass
-        worst = []
         used = spheres[:, 3] > 0
-        for cuboid in getattr(self, "_pick_cuboids", []):
+        out = []
+        for cuboid in cuboids:
             pose = np.asarray(cuboid.pose, dtype=float)
             rotation = Rotation.from_quat(pose[3:], scalar_first=True).as_matrix()
             local = (spheres[:, :3] - pose[:3]) @ rotation
@@ -497,10 +537,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             distance = np.linalg.norm(np.maximum(q, 0.0), axis=1) + np.minimum(q.max(1), 0.0) - spheres[:, 3]
             distance[~used] = np.inf
             k = int(np.argmin(distance))
-            if distance[k] < 0.02:
-                worst.append((round(float(distance[k]), 4), cuboid.name, names.get(k, str(k))))
-        worst.sort()
-        out["start_penetrations"] = [[name, link, depth] for depth, name, link in worst[:6]]
+            out.append((float(distance[k]), str(cuboid.name), names.get(k, str(k))))
         return out
 
     def _support_per_geom(self, expert, cuboids: list) -> list:

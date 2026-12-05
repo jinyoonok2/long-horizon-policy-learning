@@ -162,6 +162,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_only: bool = False  # diagnostic: base starts at the approach pose, only the pick expert runs
     pick_local_world: bool = True  # local cuRobo pick planning gets the obstacles the planner server gets
     pick_support_per_geom: bool = True  # support as one AABB per geom (body AABB fills the space under a top)
+    pick_world_exclude_target: bool = True  # grasps are already checked against the target's mesh
+    pick_drop_start_penetrations: bool = True  # cuboids the start spheres already penetrate are left out
+    pick_start_penetration_m: float = 0.002
     base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds
     base_obstacle_radius_m: float = 1.0  # from the base centre to the geom's box (x, y)
     base_obstacle_top_m: float = 0.45  # slabs reach from the floor to here (base box top 0.40 m)
