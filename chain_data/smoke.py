@@ -127,7 +127,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("plan")
     p.add_argument("--date", default=time.strftime("%Y%m%d"))
-    p.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb")
+    p.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb|rtx_4000_ada|a4000|a16|rtx_6000")
     p.add_argument("--time", default="04:00:00")
     p.add_argument("--submit", action="store_true")
     r = sub.add_parser("run")
