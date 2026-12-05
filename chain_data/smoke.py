@@ -81,7 +81,7 @@ def run_lrl(task, output):
 def run(args):
     plan = json.loads(args.plan.read_text())
     task = plan["tasks"][args.index]
-    output = Path(plan["output"]) / task["name"]
+    output = Path(plan["output"]) / task.get("output_name", task["name"])  # several tasks may share a generator
     output.mkdir(parents=True, exist_ok=True)
     started = time.time()
     summary = dict(task=task, host=os.uname().nodename, gpu=os.environ.get("CUDA_VISIBLE_DEVICES"))
