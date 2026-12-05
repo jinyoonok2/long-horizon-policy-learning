@@ -171,6 +171,10 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_start_penetration_m: float = 0.002
     # LIFT is only the reversed GRASP (3 cm back along the approach axis); then this far straight up. None = upstream.
     pick_vertical_lift_m: float | None = None
+    pick_lift_skip_retreat: bool = False  # with the vertical lift: straight up right after the grasp, no retreat
+    # GRASP approach as a straight line (IK every step, seeded by the last); None = upstream joint interpolation.
+    pick_grasp_straight_step_m: float | None = None
+    pick_grasp_straight_max_jump_rad: float = 0.5  # larger joint jump between line IKs: fall back to upstream
     pick_grasp_trace: bool = True  # record gripper, object rise/speed and contacts per step from GRASP on
     base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds
     base_obstacle_radius_m: float = 1.0  # from the base centre to the geom's box (x, y)

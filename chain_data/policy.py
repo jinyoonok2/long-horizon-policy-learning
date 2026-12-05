@@ -520,10 +520,12 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         motion the LIFT plan, so the object is only pulled back along the approach axis (offset + 1 cm =
         3 cm). From a side grasp that drags it across the support and the lift test (rise >= 1 cm,
         touching only the robot) fails. IK failure here keeps the upstream ending (retreat only).
+        policy.pick_lift_skip_retreat: lift straight up right after the grasp, no retreat.
         """
         lift_m = self.config.policy_config.pick_vertical_lift_m
         if not lift_m:
             return
+        skip_retreat = self.config.policy_config.pick_lift_skip_retreat
         retreat, grasp = expert._execute_lift_phase, expert._execute_grasp_phase
         state = {"lifting": False}
 
@@ -533,10 +535,12 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
         def lift_phase():
             trajectory = expert.planned_trajectory
-            if (not state["lifting"] and trajectory is not None
-                    and expert.trajectory_index >= len(trajectory) and expert._grasping_something()):
+            due = trajectory is not None and (expert.trajectory_index >= len(trajectory)
+                                              or (skip_retreat and expert.trajectory_index == 0))
+            if not state["lifting"] and due and expert._grasping_something():
                 state["lifting"] = True
-                record = dict(step=int(self.task.num_steps_taken()), rise_after_retreat_m=self._object_rise())
+                record = dict(step=int(self.task.num_steps_taken()), rise_after_retreat_m=self._object_rise(),
+                              skip_retreat=bool(skip_retreat and expert.trajectory_index == 0))
                 group = expert.task.env.current_robot.robot_view.get_move_group(f"{expert.arm_side}_gripper")
                 pose = np.array(group.leaf_frame_to_world, dtype=float)
                 pose[2, 3] += float(lift_m)
@@ -551,6 +555,47 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
         expert._execute_grasp_phase = grasp_phase
         expert._execute_lift_phase = lift_phase
+
+    def _install_straight_grasp(self, expert) -> None:
+        """GRASP's approach along a straight line: IK every policy.pick_grasp_straight_step_m, seeded by the last.
+
+        Upstream interpolates joints between the pregrasp and the grasp IK solutions, which bends away
+        from the line once the offset is longer than 2 cm (pick-only i, 8 cm: house 1 stopped lifting).
+        A straight approach lets the pregrasp stand off far enough to clear the target's boxes.
+        """
+        step_m = self.config.policy_config.pick_grasp_straight_step_m
+        if not step_m:
+            return
+        original = expert.solve_ik
+        max_jump = float(self.config.policy_config.pick_grasp_straight_max_jump_rad)
+
+        def solve_ik(target_pose):
+            if str(getattr(getattr(expert, "current_phase", None), "name", "")) != "GRASP":
+                return original(target_pose)
+            robot_view = expert.task.env.current_robot.robot_view
+            start = np.array(robot_view.get_move_group(f"{expert.arm_side}_gripper").leaf_frame_to_world, dtype=float)
+            target = np.asarray(target_pose, dtype=float)
+            count = max(1, int(np.ceil(np.linalg.norm(target[:3, 3] - start[:3, 3]) / float(step_m))))
+            config = np.concatenate([np.zeros(3), robot_view.get_move_group(f"{expert.arm_side}_arm").joint_pos])
+            trajectory, record = [config.tolist()], dict(segments=count)
+            for k in range(1, count + 1):
+                pose = target.copy()
+                pose[:3, 3] = start[:3, 3] + (target[:3, 3] - start[:3, 3]) * k / count
+                joint, _ = expert.planner.ik_solve(goal_pose=expert._target_pose_to_base_frame(pose).tolist(),
+                                                   seed_config=config.tolist(), disable_collision=True)
+                jump = None if joint is None else float(np.max(np.abs(np.asarray(joint, dtype=float) - config)))
+                if joint is None or jump > max_jump:
+                    record.update(failed_segment=k, jump=jump)
+                    self.pick_result.setdefault("straight_grasp", []).append(record)
+                    return original(target_pose)  # upstream joint interpolation
+                joint = np.asarray(joint, dtype=float)
+                trajectory += expert._interpolate_joint_trajectory(config, joint, num_steps=2)[1:]
+                config = joint
+            expert._transform_traj_to_world_frame(trajectory)
+            expert.planned_trajectory = trajectory
+            self.pick_result.setdefault("straight_grasp", []).append(record)
+
+        expert.solve_ik = solve_ik
 
     def _trace_grasp(self, expert, action) -> None:
         """One row per step from GRASP on (policy.pick_grasp_trace).
@@ -1355,6 +1400,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 self._set_waypoint_tolerance(self._pick_policy)
                 self._install_pick_world(self._pick_policy)
                 self._install_vertical_lift(self._pick_policy)
+                self._install_straight_grasp(self._pick_policy)
                 check_phase_names(self._pick_policy.get_all_phases(), PICK_PHASES, "pick")
             self._safe_record_timeout(self._pick_policy, "pick")
             self._install_pick_diagnostics(self._pick_policy)  # also without the local world (replans)
