@@ -46,6 +46,16 @@ Official Val has already been used in prior PAP pose diagnostics. A local
 house split also does not establish that a pretrained model never saw those
 scenes. Keep these exposure limits distinct from optimizer split separation.
 
+**Removed on December 4, 2026 (unused by the final system):** the door Train
+bundle, pick-and-place and `initial_subset` downloads. Door Train demonstrations
+were already copied into `long_horizon_01/demos/molmobot_demos`. File lists and
+the small status/index files are kept in `maintenance/cleanup_20261204_02/metadata/`;
+re-download from the pinned revision below if needed. Also removed: the 1,081
+`long_horizon_01` episodes used only by the untrained v3 list (DAgger round 2,
+second induced draws; per-episode JSON kept in the same folder), and the images and
+shards of the legacy `v2_decisions_*` preparations (their JSONL files remain).
+The links below to removed folders are historical.
+
 Authoritative inventories: [door Train status](data/molmobot/train/status.json),
 [door Val status](data/molmobot/validation/status.json),
 [pick Train](data/molmobot/pick/train_status.json), [pick Val](data/molmobot/pick/val_status.json),

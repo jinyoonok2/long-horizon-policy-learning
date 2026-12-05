@@ -105,9 +105,13 @@ Evidence: [v1 rollout summary](artifacts/recordings/navigation_opening/phase_rol
 2. Limitations to state: the locator uses the simulator robot pose; NavDP is not
    fine-tuned; pick success on chain targets stays low and unexplained; the chain
    supervisor rarely confirms a real pick.
-3. Storage cleanup of December 4: unused data was moved (not deleted) to
-   `maintenance/cleanup_20261204_01/held/`; see its `receipt.json`. Larger
-   candidates are listed there for a decision.
+3. Storage cleanup of December 4 is done: about 226 GB of unused data removed
+   (`maintenance/cleanup_20261204_01` and `_02`; each has `receipt.json` and a
+   deleted-item list). Removed: the v3 data and DAgger round 2 episodes, raw
+   MolmoBot door/pick-and-place downloads, Qwen3.5-9B, legacy v2/v1 images and
+   rollouts, intermediate Qwen/NavDP checkpoints, smoke/aborted runs and media of
+   the unreported no-handoff arms. The report numbers were recounted afterwards
+   and did not change.
 
 ## Code, environment and working rules
 
