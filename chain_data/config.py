@@ -52,6 +52,7 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     approach_relaxed_m: float = 0.15
     approach_relaxed_rad: float = 0.2
     approach_max_steps: int = 60
+    door_max_steps: int = 1000  # cap on door-opening steps (expert recovery loops)
 
     def model_post_init(self, __context) -> None:
         if self.policy_cls is None:

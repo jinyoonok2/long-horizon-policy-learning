@@ -11,6 +11,7 @@ Phase ids written per step (policy_phase): top-level stages 0-7, door sub-phases
 """
 from dataclasses import dataclass
 from enum import Enum
+import gc
 import logging
 from typing import Any
 
@@ -180,6 +181,37 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.stage = stage
         self._stage_counter = 0
         self.stage_entry_step[stage.value] = int(self.task.num_steps_taken())
+        if stage == ChainStage.DONE:
+            self._release_experts()
+
+    def _release_experts(self) -> None:
+        """Drop the cuRobo experts that have finished and give their GPU memory back.
+
+        The door expert holds two cuRobo planners (left and right arm) and the pick expert adds a
+        third; on 16 GB GPUs the three do not fit together (CUDA out of memory in pilot 7055439).
+        The door expert is dropped once the door stage ends, the pick expert when the chain ends.
+        """
+        self._opening_policy = None
+        if self.stage == ChainStage.DONE:
+            self._pick_policy = None
+        gc.collect()
+        try:
+            import torch
+        except ImportError:
+            return
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    @staticmethod
+    def _gpu_free_gb() -> float | None:
+        try:
+            import torch
+        except ImportError:
+            return None
+        if not torch.cuda.is_available():
+            return None
+        free, _ = torch.cuda.mem_get_info()
+        return round(free / 1e9, 2)
 
     def _count(self) -> None:
         key = self.get_phase().split(":")[0]
@@ -198,6 +230,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.door_result = dict(opened=opened, open_fraction=float(self.task.get_door_open_percentage()),
                                 navigation_succeeded=self.navigation_succeeded,
                                 **{k: v for k, v in door_action.items() if np.isscalar(v) or v is None})
+        self._release_experts()  # the door expert is not used again
         if not opened:
             if self.navigation_succeeded is False and "handoff_success" not in door_action:
                 reason = "navigation_failed"
@@ -290,17 +323,23 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         return {"base": np.array([xy[0] + delta[0], xy[1] + delta[1], yaw_joint + dyaw])}
 
     def _pick_action(self, observation):
-        if self._pick_policy is None:
-            pick_config = self.pick_config(self.config)
-            self._pick_policy = pick_config.policy_config.policy_cls(pick_config, self.task)
-            self._pick_policy.reset()  # pick data generation resets the expert after creating it
-            check_phase_names(self._pick_policy.get_all_phases(), PICK_PHASES, "pick")
         try:
+            if self._pick_policy is None:
+                self.pick_result["gpu_free_gb_before_pick"] = self._gpu_free_gb()
+                pick_config = self.pick_config(self.config)
+                self._pick_policy = pick_config.policy_config.policy_cls(pick_config, self.task)
+                self._pick_policy.reset()  # pick data generation resets the expert after creating it
+                check_phase_names(self._pick_policy.get_all_phases(), PICK_PHASES, "pick")
             action = self._pick_policy.get_action(observation)
         except ValueError as exc:
             if "Max planning reattempts reached" not in str(exc):
                 raise
             return self._fail(ChainStage.PICK, "pick_planner_failed")
+        except RuntimeError as exc:  # torch.OutOfMemoryError is a RuntimeError
+            if "out of memory" not in str(exc):
+                raise
+            self.pick_result["gpu_free_gb_at_error"] = self._gpu_free_gb()
+            return self._fail(ChainStage.PICK, "gpu_out_of_memory")
         if action.get("done", False):
             lifted = bool(self.task.object_lifted())
             self.pick_result["lifted"] = lifted
@@ -315,6 +354,14 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
     def get_action(self, observation):
         self._count()
         if self.stage in (ChainStage.NAVIGATE_DOOR, ChainStage.FINAL_ALIGN, ChainStage.DOOR_OPENING):
+            door_steps = self.stage_steps.get(ChainStage.DOOR_OPENING.value, 0)
+            if door_steps > self.config.policy_config.door_max_steps:
+                # The door expert can loop in recovery until the horizon (2382 steps in pilot 7055439);
+                # successful door stages there took at most 463 steps.
+                self.door_result = dict(opened=bool(self.task.door_open_now()),
+                                        open_fraction=float(self.task.get_door_open_percentage()),
+                                        navigation_succeeded=self.navigation_succeeded)
+                return self._fail(ChainStage.DOOR_OPENING, "door_timeout")
             action = super().get_action(observation)
             if self._opening_policy is not None and not self._door_phases_checked:
                 check_phase_names(self._opening_policy.get_all_phases(), DOOR_PHASES, "door")

@@ -114,6 +114,10 @@ def run(args):
     started = time.time()
     summary = dict(house=house, host=os.uname().nodename, gpu=os.environ.get("CUDA_VISIBLE_DEVICES"))
     try:
+        import torch
+
+        summary["gpu_name"] = torch.cuda.get_device_name(0)
+        summary["gpu_total_gb"] = round(torch.cuda.get_device_properties(0).total_memory / 1e9, 1)
         config = make_config([house], plan["samples_per_house"], output, seed=plan["seed"] + house)
         config.save_config()
         success, total = PerDoorRolloutRunner(config).run()
@@ -173,11 +177,13 @@ def summary(args):
     rejections = Counter()
     for s in sampling:
         rejections.update(s["rejections"])
-    disk = sum(p.stat().st_size for p in output.rglob("*.h5"))
+    disk = sum(p.stat().st_size for p in output.rglob("*") if p.suffix in (".h5", ".mp4"))  # frames are mp4
     report = dict(houses_finished=sum(h["status"] == "finished" for h in houses), houses_reported=len(houses),
                   chains=len(trials), successes=sum(t["success"] for t in trials), outcome=dict(stages),
                   stage_reached=dict(reached), sampling=dict(rejections),
-                  steps=[t.get("steps") for t in trials], h5_gb=round(disk / 1e9, 2),
+                  steps=[t.get("steps") for t in trials], data_gb=round(disk / 1e9, 2),
+                  mb_per_chain=round(disk / 1e6 / max(len(trials), 1), 1),
+                  gpus=dict(Counter(h.get("gpu_name") for h in houses)),
                   house_hours=round(sum(h.get("seconds", 0) for h in houses) / 3600, 2))
     print(json.dumps(report, indent=2))
 
