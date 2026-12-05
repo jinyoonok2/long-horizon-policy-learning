@@ -29,16 +29,35 @@ exec "$PART_PYTHON" -u -m chain_data.pilot run --plan "$PILOT_RUN/plan.json" --i
 '''
 
 
-def make_config(houses, samples_per_house, output, seed=0):
+def apply_overrides(config, overrides):
+    """--set name=value (JSON value): a NavDoorPickChainConfig field, or policy.<field> for ChainPolicyConfig."""
+    for item in overrides or []:
+        name, value = item.split("=", 1)
+        value = json.loads(value)
+        target, cls = config, type(config)
+        if name.startswith("policy."):
+            from chain_data.config import ChainPolicyConfig
+
+            # policy_config is None without a GPU (plan runs on the login node): check the name only
+            target, cls, name = config.policy_config, ChainPolicyConfig, name[len("policy."):]
+        if name not in cls.model_fields:
+            raise KeyError(f"unknown config field {item}")
+        if target is not None:
+            setattr(target, name, tuple(value) if isinstance(value, list) else value)
+
+
+def make_config(houses, samples_per_house, output, seed=0, overrides=None):
     from chain_data.config import NavDoorPickChainConfig
 
-    config = NavDoorPickChainConfig()
+    config_fields = [o for o in overrides or [] if not o.startswith("policy.")]
+    config = NavDoorPickChainConfig(**{o.split("=", 1)[0]: json.loads(o.split("=", 1)[1]) for o in config_fields})
     config.task_sampler_config.house_inds = list(houses)
     config.task_sampler_config.samples_per_house = samples_per_house
     config.num_workers = 1
     config.seed = seed
     config.data_split = "train"
     config.output_dir = Path(output)
+    apply_overrides(config, [o for o in overrides or [] if o.startswith("policy.")])
     return config
 
 
@@ -120,7 +139,8 @@ def run(args):
 
         summary["gpu_name"] = torch.cuda.get_device_name(0)
         summary["gpu_total_gb"] = round(torch.cuda.get_device_properties(0).total_memory / 1e9, 1)
-        config = make_config([house], plan["samples_per_house"], output, seed=plan["seed"] + house)
+        config = make_config([house], plan["samples_per_house"], output, seed=plan["seed"] + house,
+                             overrides=plan.get("overrides"))
         config.save_config()
         success, total = PerDoorRolloutRunner(config).run()
         summary.update(status="finished", success=success, total=total)
@@ -139,8 +159,9 @@ def plan(args):
     output = store / "datasets" / name
     if run_dir.exists():
         raise FileExistsError(run_dir)
-    houses = PILOT_HOUSES[: args.houses]
-    plan = dict(purpose="decision 6 pilot: chain feasibility, expert success per stage, time and disk per chain",
+    houses = args.house_list or PILOT_HOUSES[: args.houses]
+    make_config(houses[:1], 1, "/tmp/override_check", overrides=args.set)  # unknown fields fail here
+    plan = dict(overrides=args.set or [], purpose="decision 6 pilot: chain feasibility, expert success per stage, time and disk per chain",
                 template="navigate>open_door>navigate>pick", output=str(output), split="procthor-10k train",
                 houses=houses, samples_per_house=args.samples_per_house, seed=args.seed, git=git_state())
     command = ["sbatch", "--parsable", "--account=xna8aw_base", "--partition=gpu", "--gres=gpu:1",
@@ -207,6 +228,8 @@ def main():
     p.add_argument("--date", default=time.strftime("%Y%m%d"))
     p.add_argument("--name", default=None, help="run name (default chain_pilot_<date>)")
     p.add_argument("--houses", type=int, default=20)
+    p.add_argument("--house-list", type=int, nargs="+", default=None, help="explicit houses instead of the first N")
+    p.add_argument("--set", action="append", default=None, help="config override name=json_value; policy.<f> for policy")
     p.add_argument("--samples-per-house", type=int, default=2)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb|rtx_4000_ada|a4000|a16|rtx_6000")
