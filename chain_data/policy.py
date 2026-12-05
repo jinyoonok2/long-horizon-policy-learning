@@ -528,8 +528,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             roots = [int(model.body_rootid[b]) for b in bodies]
             names = [model.body(b).name for b in bodies]
             if (roots[0] == target_root) != (roots[1] == target_root):
-                other = names[1] if roots[0] == target_root else names[0]
-                touches[other.removeprefix("robot_0/")[:50]] = round(min(touches.get(other, 0.0), float(contact.dist)), 4)
+                key = (names[1] if roots[0] == target_root else names[0]).removeprefix("robot_0/")[:50]
+                touches[key] = round(min(touches.get(key, np.inf), float(contact.dist)), 4)
             for k in (0, 1):
                 if names[k].startswith("robot_0/ee_finger"):
                     other = model.body(int(model.body_rootid[bodies[1 - k]])).name
