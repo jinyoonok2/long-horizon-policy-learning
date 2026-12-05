@@ -72,7 +72,7 @@ as training labels, and for scoring. Full definition: DATASET.md, Part 1.
 | Component | Inputs (training and inference) | Trained from |
 | --- | --- | --- |
 | Onboard state | Odometry, IMU, setup map, depth | Not learned: noisy localization in the setup map, local obstacle map from depth |
-| Supervisor (larger VLM) | Instruction, head/wrist image history, joints, own decision history, map view | Stage, subtask success/failure and failure-reason labels from privileged truth |
+| Supervisor (9B-class VLM, first candidate Qwen3.5-9B) | Instruction, head/wrist image history, joints, own decision history, map view | Stage, subtask success/failure and failure-reason labels from privileged truth |
 | Pointing (may be part of the supervisor) | Head image, target description | Target points projected from privileged object/handle positions |
 | Navigation + approach | RGB-D, noisy pose, setup map, perceived target | Distillation of the privileged expert (A* and approach poses), then DAgger |
 | Open / pick | MolmoBot's native inputs; handle point and push/pull from our pointing/supervisor | Not trained (pretrained MolmoBot) |
@@ -80,31 +80,45 @@ as training labels, and for scoring. Full definition: DATASET.md, Part 1.
 
 ## Evaluation
 
-Held-out houses not used for training (split to be fixed with the data). Report
+Training chains come only from the `procthor-10k` train split; evaluation uses 100
+houses of the val split (decision 6). Report
 full-chain success, per-stage success, false finish, missed finish and correct
 final report. Main setting **R** uses only realistic information. Diagnostic
 levels add privileged information one step at a time: **O1** exact pose; **O2**
 O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
 **O3** O2 + exact approach poses (close to the course version).
 
-## Open decisions
+## Decisions (December 5, 2026)
 
-1. Setup map: built from the simulator's static structure, or by the robot's own
-   exploration run.
-2. Map semantics: room names only, or also furniture names.
-3. Noise levels for localization, odometry and depth.
-4. Whether the instruction may give a coarse location ("on the kitchen counter").
-5. Supervisor model size and GPU budget (9B fits school GPUs; 20B-class needs RunPod).
-6. First chain template and target number of episodes.
+1. **Setup map:** built from the simulator's static structure (walls, fixed
+   furniture, doorways), movable objects removed, door state unknown, then degraded
+   with noise and missing cells to the level of a real SLAM map. A map from the
+   robot's own exploration run is a later extension.
+2. **Map semantics:** room names only. Furniture names in the map are a diagnostic only.
+3. **Noise:** base levels from published indoor SLAM and wheel-odometry accuracy
+   (values to be looked up and recorded in DATASET.md). Results at none / base / 2x base.
+4. **Instructions:** may name the room and the furniture ("the mug on the kitchen
+   counter"). Instructions without any location are a separate, harder setting.
+5. **Supervisor:** 9B-class VLM trained on school GPUs. First candidate Qwen3.5-9B;
+   its local weights were deleted on December 4 and must be downloaded again
+   (revision `c202236235762e1c871ad0ccb60c8ee5ba337b9a`, about 19 GB).
+6. **First chain template and size:** navigate → open door → navigate → pick.
+   Pilot: 20 train houses, 2 chains each, to measure chain feasibility, expert
+   success per stage, and time and disk per chain. Phase-1 target, confirmed after
+   the pilot: 3,000 successful expert chains from about 1,500 `procthor-10k` train
+   houses (at most 2 per house) plus 1,000 perturbed chains with expert recovery.
+   Evaluation: 100 `procthor-10k` val houses, each with a normal and a perturbed
+   start (200 runs). Other templates and more chains (phase 2) follow if a
+   1,000- vs 3,000-chain comparison shows the models still improving.
 
 ## Next steps
 
-1. Fix the open decisions above and record them in DATASET.md.
+1. Look up the noise levels (decision 3); download Qwen3.5-9B again (decision 5).
 2. Smoke-test the existing single-skill generators (door, pick, navigation) on a GPU:
    runtime, success rate, output format.
-3. Build the chain task, sampler and expert; pilot one template on about 20 houses.
+3. Build the chain task, sampler and expert; run the 20-house pilot (decision 6).
 4. Onboard state estimation and a test that model code reads only model inputs.
-5. Generate at scale, train components, evaluate R and O1-O3.
+5. Generate phase 1, train components, evaluate R and O1-O3.
 
 ---
 

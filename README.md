@@ -12,7 +12,7 @@ Two versions share this repository and the project store:
 Start here:
 
 - [PROJECT_PLAN.md](PROJECT_PLAN.md): Part 1 baseline goal, data plan, planned
-  system, evaluation and open decisions; Part 2 course summary and pointers.
+  system, evaluation and decisions; Part 2 course summary and pointers.
 - [DATASET.md](DATASET.md): Part 1 information policy (what is realistic, what is
   privileged) and planned data; Part 2 course data guide.
 - [AGENTS.md](AGENTS.md): working rules for both versions.

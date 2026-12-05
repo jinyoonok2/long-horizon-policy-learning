@@ -23,7 +23,7 @@ All baseline data, models, recordings and evaluations go to `$PART_BASELINE_ROOT
 `evaluations/`. Its `space.json` states the rules. Course-version data (Part 2) is
 never rebuilt or overwritten.
 
-## Information policy (draft v1, December 5, 2026)
+## Information policy (v1, agreed December 5, 2026)
 
 **Rule.** Information is *realistic* if a real home robot could (1) hear it from
 the user, (2) measure it with its own sensors, or (3) have built it itself during
@@ -66,11 +66,11 @@ coordinates, handle locations).
 
 | Realistic information | Implementation |
 | --- | --- |
-| Setup map | Static structure only (walls, fixed furniture, doorways), movable objects removed, door state unknown; optionally a map built by the robot's own exploration run |
-| Localization | Simulator pose plus drift and noise of SLAM size |
-| Odometry | Integrated base velocity with noise; base joint values are never read directly (they equal the global pose) |
-| Instructions | Templates that use only class A descriptors |
-| Depth | Simulator depth, with optional noise |
+| Setup map | Static structure only (walls, fixed furniture, doorways), movable objects removed, door state unknown, degraded with noise and missing cells to SLAM-map level; room names only. A map from the robot's own exploration run is a later extension |
+| Localization | Simulator pose plus drift and noise; base level from published indoor SLAM accuracy; levels none / base / 2x base |
+| Odometry | Integrated base velocity with noise (same levels); base joint values are never read directly (they equal the global pose) |
+| Instructions | Templates that use only class A descriptors; room and furniture may be named. A no-location setting is reported separately |
+| Depth | Simulator depth, with noise at the same levels |
 
 ### Diagnostic levels
 
@@ -79,12 +79,15 @@ simulator target points and push/pull (MolmoBot benchmark conditions); **O3** ad
 exact approach poses (close to the course version). Diagnostic levels are reported
 separately and never mixed into training inputs of the R models.
 
-### Open boundary items
+### Boundary decisions (December 5, 2026)
 
-1. Setup map from the simulator's static structure, or from the robot's own exploration.
-2. Room names only, or also furniture names in the map.
-3. Noise sizes for localization, odometry and depth.
-4. Whether instructions may give a coarse location ("on the kitchen counter").
+1. Setup map from the simulator's static structure, degraded to SLAM-map level;
+   self-built exploration maps later.
+2. Room names only in the map; furniture names in the map only as a diagnostic.
+3. Noise: base levels from published indoor SLAM, odometry and depth-sensor
+   accuracy (values to be recorded here); results at none / base / 2x base.
+4. Instructions may name the room and the furniture; no-location instructions are a
+   separate, harder setting.
 
 ## Planned data
 
@@ -96,8 +99,15 @@ separately and never mixed into training inputs of the R models.
 - **Recording rule:** each episode stores classes A–D (model inputs) and class E
   (privileged truth) in separate files; model code may read only the input files,
   enforced by a test.
-- **Splits:** by house, fixed before any model result; evaluation houses are not used
-  for training.
+- **Splits:** by house, fixed before any model result. Training chains come from the
+  `procthor-10k` train split (10,000 houses; 172 cached locally, the rest download on
+  demand); evaluation uses 100 houses of the val split (1,001 houses; 365 cached).
+- **First template and size:** navigate → open door → navigate → pick. Pilot on 20
+  train houses (2 chains each) measures chain feasibility, expert success per stage,
+  and time and disk per chain. Phase-1 target, confirmed after the pilot: 3,000
+  expert chains from about 1,500 train houses (at most 2 per house) plus 1,000
+  perturbed chains; evaluation on the 100 val houses with a normal and a perturbed
+  start each (200 runs).
 
 ---
 
