@@ -1,6 +1,8 @@
 # Project plan
 
-Updated December 5, 2026 (America/New_York), branch `baseline`. This repository
+Updated December 5, 2026 (America/New_York), branch `baseline`. Project name:
+long-horizon policy learning (formerly part-aware policy learning); the LRL
+repository is included as the `LRL_project/` sub-repository. This repository
 holds two versions of the project:
 
 - **Part 1, baseline version (active):** a more complete long-horizon system to be
@@ -171,6 +173,7 @@ input for the baseline. The storage cleanup of December 4 is recorded in
 | `tools/demo_video/` | Scene export and third-person replays of recorded states |
 | `navigation_opening/` | Older v1/v2 hierarchy and NavDP training; `long_horizon` imports `navigation_opening.sequences` |
 | `MolmoBot/`, `molmospaces/` | Pinned dependencies (forks, branch `rby1-compatible`) |
+| `LRL_project/` | Sub-repository (submodule, branch `main`): LRL work on MolmoBot fine-tuning for RB-Y1 navigation and door opening; its data and weights are read-only input |
 | `data/`, `artifacts/`, `maintenance/`, `runs/` | Links into the project store |
 
 ```bash

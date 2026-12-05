@@ -6,3 +6,7 @@
 	path = MolmoBot
 	url = https://github.com/jinyoonok2/MolmoBot.git
 	branch = rby1-compatible
+[submodule "LRL_project"]
+	path = LRL_project
+	url = https://github.com/jinyoonok2/LRL_project.git
+	branch = main

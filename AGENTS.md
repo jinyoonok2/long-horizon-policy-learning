@@ -35,8 +35,10 @@ project and data explanations; `README.md` is only the entry point.
   Some frozen Markdown files are checked by active source hashes; do not edit them.
 - Source `env.sh`. Put large outputs in `/bigtemp/xna8aw/part-aware-policy-learning`.
   Keep the native, Qwen and NavDP environments separate.
-- LRL demonstrations/shared model weights are read-only. Do not modify LRL or
-  Part2Action as part of PAP work. Dependency documentation is not project prose.
+- LRL is the `LRL_project/` sub-repository (submodule). Change LRL code in its own
+  repository, then update the pin here; LRL demonstrations and shared model weights
+  stay read-only. Do not modify Part2Action. Dependency documentation is not
+  project prose.
 
 The original proposal PDF and `doc/final_deliverables.md` belong to the course
 version. The active scope is Part 1 of the current project plan.

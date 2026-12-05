@@ -1,8 +1,9 @@
-# Part-aware policy learning
+# Long-horizon policy learning
 
-RB-Y1 long-horizon household tasks (navigate, open, pick and their chains) in
-MolmoSpaces houses, with a learned supervisor over replaceable skill executors.
-Two versions share this repository and the project store:
+*Formerly part-aware policy learning.* RB-Y1 long-horizon household tasks
+(navigate, open, pick and their chains) in MolmoSpaces houses, with a learned
+supervisor over replaceable skill executors. Two versions share this repository
+and the project store:
 
 | Version | Scope | Code | Data | Status |
 | --- | --- | --- | --- | --- |
@@ -27,9 +28,13 @@ cd /u/xna8aw/workspace/part-aware-policy-learning
 source env.sh
 ```
 
-Both workspace paths are links into `/bigtemp/xna8aw/part-aware-policy-learning/workspaces/`.
-Large data, models, environments and caches stay in that project store and are
-shared by both versions. `MolmoBot/` and `molmospaces/` are pinned dependencies
-(forks, branch `rby1-compatible`). Frozen run snapshots and model/source
-documentation under linked storage are reproducibility records, not additional
-plans. Keep work separate from LRL and Part2Action.
+Both workspace paths are links into `/bigtemp/xna8aw/part-aware-policy-learning/workspaces/`;
+local folders and the project store keep the old name. Large data, models,
+environments and caches stay in that project store and are shared by both
+versions. `MolmoBot/` and `molmospaces/` are pinned dependencies (forks, branch
+`rby1-compatible`). `LRL_project/` is a sub-repository of this project: the Live
+Robotics Lab work on fine-tuning MolmoBot for RB-Y1 navigation and door opening
+(submodule, branch `main`; its own nested submodules are not needed here).
+`git submodule update --init` fetches all three. Frozen run snapshots and
+model/source documentation under linked storage are reproducibility records, not
+additional plans. Keep work separate from Part2Action.
