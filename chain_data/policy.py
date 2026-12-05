@@ -507,6 +507,51 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 inside[key] = max(inside.get(key, 0), count)
         return inside
 
+    def _object_rise(self) -> float:
+        """Target height above its start pose (m), the lift test's quantity."""
+        env = self.task.env
+        obj = env.object_managers[env.current_batch_index].get_object_by_name(self.config.task_config.pickup_obj_name)
+        return round(float(obj.position[2] - self.config.task_config.pickup_obj_start_pose[2]), 4)
+
+    def _install_vertical_lift(self, expert) -> None:
+        """After LIFT's retreat, raise the gripper straight up by policy.pick_vertical_lift_m.
+
+        MolmoSpaces' LIFT never reaches its own +5 cm branch: a successful grasp makes the reversed GRASP
+        motion the LIFT plan, so the object is only pulled back along the approach axis (offset + 1 cm =
+        3 cm). From a side grasp that drags it across the support and the lift test (rise >= 1 cm,
+        touching only the robot) fails. IK failure here keeps the upstream ending (retreat only).
+        """
+        lift_m = self.config.policy_config.pick_vertical_lift_m
+        if not lift_m:
+            return
+        retreat, grasp = expert._execute_lift_phase, expert._execute_grasp_phase
+        state = {"lifting": False}
+
+        def grasp_phase():
+            state["lifting"] = False  # every LIFT follows a GRASP: one vertical lift per grasp
+            return grasp()
+
+        def lift_phase():
+            trajectory = expert.planned_trajectory
+            if (not state["lifting"] and trajectory is not None
+                    and expert.trajectory_index >= len(trajectory) and expert._grasping_something()):
+                state["lifting"] = True
+                record = dict(step=int(self.task.num_steps_taken()), rise_after_retreat_m=self._object_rise())
+                group = expert.task.env.current_robot.robot_view.get_move_group(f"{expert.arm_side}_gripper")
+                pose = np.array(group.leaf_frame_to_world, dtype=float)
+                pose[2, 3] += float(lift_m)
+                try:
+                    expert.solve_ik(pose)
+                    expert.trajectory_index = 0
+                    expert.steps_spent_in_waypoint = 0
+                except ValueError as exc:
+                    record["ik_error"] = str(exc)[:100]
+                self.pick_result.setdefault("vertical_lift", []).append(record)
+            return retreat()
+
+        expert._execute_grasp_phase = grasp_phase
+        expert._execute_lift_phase = lift_phase
+
     def _lift_state(self) -> dict:
         """Why the lift test failed: object rise, what the object touches, what the gripper holds.
 
@@ -1271,6 +1316,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 self._pick_policy.reset()  # pick data generation resets the expert after creating it
                 self._set_waypoint_tolerance(self._pick_policy)
                 self._install_pick_world(self._pick_policy)
+                self._install_vertical_lift(self._pick_policy)
                 check_phase_names(self._pick_policy.get_all_phases(), PICK_PHASES, "pick")
             self._safe_record_timeout(self._pick_policy, "pick")
             self._install_pick_diagnostics(self._pick_policy)  # also without the local world (replans)

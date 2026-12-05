@@ -169,6 +169,8 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_pregrasp_offset_m: float | None = None
     pick_drop_start_penetrations: bool = True  # cuboids the start spheres already penetrate are left out
     pick_start_penetration_m: float = 0.002
+    # LIFT is only the reversed GRASP (3 cm back along the approach axis); then this far straight up. None = upstream.
+    pick_vertical_lift_m: float | None = None
     base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds
     base_obstacle_radius_m: float = 1.0  # from the base centre to the geom's box (x, y)
     base_obstacle_top_m: float = 0.45  # slabs reach from the floor to here (base box top 0.40 m)
