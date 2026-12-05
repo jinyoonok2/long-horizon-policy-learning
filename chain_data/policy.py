@@ -386,7 +386,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         def setup():
             from curobo.geom.types import Cuboid, WorldConfig
 
-            cuboids = list(expert._get_collision_cuboids())
+            cuboids = list(self._server_cuboids(expert))
             server = len(cuboids)
             if policy_config.pick_support_per_geom:
                 try:
@@ -506,6 +506,35 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 key = str(cuboid.name).split("#")[0][:60]
                 inside[key] = max(inside.get(key, 0), count)
         return inside
+
+    def _server_cuboids(self, expert) -> list:
+        """The expert's own obstacle list, with the target's support remembered from the first lookup.
+
+        Upstream raises when no support is found below the target (pick-only n, house 26: a replan
+        after the target was pushed): get_objects_that_are_on_top_of_object(None).
+        """
+        env = self.task.env
+        om = env.object_managers[env.current_batch_index]
+        name = self.config.task_config.pickup_obj_name
+        lookup = om.get_support_below
+
+        def support_below(obj, *args, **kwargs):
+            found = lookup(obj, *args, **kwargs)
+            if obj != name:
+                return found
+            if found:
+                self._pick_support_name = found
+                return found
+            remembered = getattr(self, "_pick_support_name", None)
+            if remembered:
+                self.pick_result["support_fallbacks"] = self.pick_result.get("support_fallbacks", 0) + 1
+            return remembered
+
+        om.get_support_below = support_below
+        try:
+            return expert._get_collision_cuboids()
+        finally:
+            del om.get_support_below  # back to the class method
 
     def _object_rise(self) -> float:
         """Target height above its start pose (m), the lift test's quantity."""
@@ -764,7 +793,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         env = self.task.env
         model, data = env.current_model, env.current_data
         om = env.object_managers[env.current_batch_index]
-        support = om.get_support_below(self.config.task_config.pickup_obj_name, RECEPTACLE_TYPES_THOR)
+        support = (om.get_support_below(self.config.task_config.pickup_obj_name, RECEPTACLE_TYPES_THOR)
+                   or getattr(self, "_pick_support_name", None))
         if not support:
             return cuboids
         if getattr(self, "_static_geoms_model", None) is not model:
@@ -830,6 +860,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
     def _init_chain_state(self) -> None:
         self.stage = ChainStage.NAVIGATE_DOOR
         self._pick_policy = None
+        self._pick_support_name = None
         self.stage_steps: dict[str, int] = {}
         self.stage_entry_step: dict[str, int] = {}
         self.failure_stage: str | None = None
