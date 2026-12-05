@@ -109,7 +109,18 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
    houses (at most 2 per house) plus 1,000 perturbed chains with expert recovery.
    Evaluation: 100 `procthor-10k` val houses, each with a normal and a perturbed
    start (200 runs). Other templates and more chains (phase 2) follow if a
-   1,000- vs 3,000-chain comparison shows the models still improving.
+   1,000- vs 3,000-chain comparison (same initialization, same epochs) shows the
+   models still improving.
+   Reasons: the template uses all three skills, includes the hardest hand-over
+   (door opening) and matches the course chain, so results stay comparable. The
+   size is close to MolmoBot's door training data (5,173 trajectories, 982 houses)
+   and more than 10x the course chain data (228 episodes: 166 teacher + 62 offset
+   in `datasets/long_horizon/chain_01`). At most 2 chains per house because the
+   learned navigation and supervisor must generalize to new layouts. Perturbed
+   chains are 25% because recovery data (DAgger) was what lifted the course
+   supervisor (v1 12 / 3 → v2 22 / 14). With 100 runs per start condition the
+   95% Wilson interval at 50% success is about ±10 points (±7 over all 200 runs),
+   against about ±17 for the course's 31 houses.
 
 ## Next steps
 
