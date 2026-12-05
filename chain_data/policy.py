@@ -626,19 +626,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
         expert.solve_ik = solve_ik
 
-    def _trace_grasp(self, expert, action) -> None:
-        """One row per step from GRASP on (policy.pick_grasp_trace).
-
-        [step, phase, gripper joint, gripper command, rise m, vz m/s, |v| m/s, robot contacts, other
-        contacts, deepest robot contact m]. Pick-only n: failed lifts ended with the object in the air
-        touching nothing (house 11: 8 cm up), the gripper part-closed.
-        """
-        if not self.config.policy_config.pick_grasp_trace:
-            return
-        phase = str(getattr(getattr(expert, "current_phase", None), "name", ""))
-        trace = self.pick_result.setdefault("grasp_trace", [])
-        if phase not in ("GRASP", "LIFT", "DONE") or len(trace) >= 120:
-            return
+    def _object_contact_counts(self) -> tuple[int, int, float]:
+        """Contacts of the target with the robot and with anything else; deepest robot contact (m)."""
         env = self.task.env
         model, data = env.current_model, env.current_data
         obj = env.object_managers[env.current_batch_index].get_object_by_name(self.config.task_config.pickup_obj_name)
@@ -655,6 +644,25 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     depth = min(depth, float(contact.dist))
                 else:
                     other += 1
+        return robot, other, depth
+
+    def _trace_grasp(self, expert, action) -> None:
+        """One row per step from GRASP on (policy.pick_grasp_trace).
+
+        [step, phase, gripper joint, gripper command, rise m, vz m/s, |v| m/s, robot contacts, other
+        contacts, deepest robot contact m]. Pick-only n: failed lifts ended with the object in the air
+        touching nothing (house 11: 8 cm up), the gripper part-closed.
+        """
+        if not self.config.policy_config.pick_grasp_trace:
+            return
+        phase = str(getattr(getattr(expert, "current_phase", None), "name", ""))
+        trace = self.pick_result.setdefault("grasp_trace", [])
+        if phase not in ("GRASP", "LIFT", "DONE") or len(trace) >= 120:
+            return
+        env = self.task.env
+        model, data = env.current_model, env.current_data
+        obj = env.object_managers[env.current_batch_index].get_object_by_name(self.config.task_config.pickup_obj_name)
+        robot, other, depth = self._object_contact_counts()
         velocity = np.zeros(6)
         mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_BODY, int(obj.body_id), velocity, 0)
         gripper = self.robot_view.get_move_group(f"{expert.arm_side}_gripper").joint_pos
@@ -1449,12 +1457,28 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 return self._fail(ChainStage.PICK, "pick_no_trajectory")
             log.exception("[CHAIN] pick expert error")
             return self._fail(ChainStage.PICK, "pick_expert_error")
+        arm = getattr(self._pick_policy, "arm_side", None)
+        close = self.config.policy_config.pick_gripper_close_command
+        if close is not None and arm and f"{arm}_gripper" in action:
+            if float(np.asarray(action[f"{arm}_gripper"], dtype=float).ravel()[0]) > 0:
+                action[f"{arm}_gripper"] = float(close)
         try:
             self._trace_grasp(self._pick_policy, action)
         except Exception as exc:  # diagnostics must not end the chain
             self.pick_result["grasp_trace_error"] = f"{type(exc).__name__}: {exc}"[:200]
         if action.get("done", False):
-            lifted = bool(self.task.object_lifted())
+            hold_steps = int(self.config.policy_config.pick_hold_steps)
+            if hold_steps > 0:
+                hold = self.pick_result.setdefault("hold", [])
+                if not hold:
+                    self.pick_result["lifted_instant"] = bool(self.task.object_lifted())
+                robot, other, _ = self._object_contact_counts()
+                hold.append([int(self.task.num_steps_taken()), self._object_rise(), robot, other])
+                if len(hold) <= hold_steps:
+                    return self._hold_action(arm)
+                lifted = self._held(hold)
+            else:
+                lifted = bool(self.task.object_lifted())
             self.pick_result["lifted"] = lifted
             self.pick_result["arm"] = self._pick_policy.arm_side
             if not lifted:
@@ -1466,6 +1490,26 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             self._enter(ChainStage.DONE)
             return self._done_action(chain_success=True)
         return action
+
+    def _hold_action(self, arm: str) -> dict:
+        """Keep the arm where it is and the gripper closed (the noop gripper command is 0 N)."""
+        action = self.robot_view.get_noop_ctrl_dict()
+        close = self.config.policy_config.pick_gripper_close_command
+        action[f"{arm}_gripper"] = np.array([100.0 if close is None else float(close)])
+        return action
+
+    def _held(self, hold: list) -> bool:
+        """Lift test over the hold window (policy.pick_hold_steps) instead of one instant.
+
+        Pick-only o: lifted objects (5-7 cm up, gripper on them) failed MolmoSpaces' instant test because
+        the grasped object chatters and its robot contacts drop to 0 on single steps. Here: risen at
+        every step, touching nothing but the robot at every step, robot contact on at least half.
+        """
+        threshold = float(self.config.task_config.succ_pos_threshold)
+        rises = [row[1] for row in hold]
+        robot = [row[2] > 0 for row in hold]
+        other = [row[3] > 0 for row in hold]
+        return min(rises) >= threshold and not any(other) and 2 * sum(robot) >= len(robot)
 
     def _start_pick_only(self):
         """Diagnostic mode (policy.pick_only): the base starts at the sampled approach pose, only the pick runs.

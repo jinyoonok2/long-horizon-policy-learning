@@ -176,6 +176,10 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_grasp_straight_step_m: float | None = None
     pick_grasp_straight_max_jump_rad: float = 0.5  # larger joint jump between line IKs: fall back to upstream
     pick_grasp_trace: bool = True  # record gripper, object rise/speed and contacts per step from GRASP on
+    # Lift test over this many hold steps after the expert is done (0 = MolmoSpaces' one-instant test).
+    pick_hold_steps: int = 0
+    # RB-Y1 finger actuator is a motor: the command is the squeeze force (N). Expert closes with 100. None = 100.
+    pick_gripper_close_command: float | None = None
     base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds
     base_obstacle_radius_m: float = 1.0  # from the base centre to the geom's box (x, y)
     base_obstacle_top_m: float = 0.45  # slabs reach from the floor to here (base box top 0.40 m)
