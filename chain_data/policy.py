@@ -529,6 +529,13 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         stayed 2.9-3.7 cm behind base waypoints (pick pregrasp, door), and while pulling a door
         (randomised stiffness and damping) the arm stayed 0.029-0.038 rad behind. Each timeout
         replanned the same motion from scratch until the expert gave up.
+
+        The last waypoint of a plan keeps the experts' own joint tolerance for up to
+        final_waypoint_settle_steps: _execute_trajectory first skips every waypoint already within
+        tolerance, so with a loose tolerance the last waypoints of a reach were never commanded and
+        the arm stopped up to ~0.1 rad per joint short of the grasp pose (v11 house 6: the gripper
+        closed on nothing at the same handle target until the door stage cap). Not while the door
+        is being pulled or pushed (the arm lags under load there).
         """
         policy_config = self.config.policy_config
         base_tol = policy_config.waypoint_tolerance_base
@@ -538,8 +545,17 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
         def reached(waypoint, tolerance=None):
             current = np.asarray(expert._get_current_joint_positions(), dtype=float)
+            trajectory = getattr(expert, "planned_trajectory", None)
+            final = bool(trajectory) and waypoint is trajectory[-1]
+            phase = str(getattr(getattr(expert, "current_phase", None), "name", ""))
             waypoint = np.asarray(waypoint, dtype=float)
-            limits = np.full(len(waypoint), arm_tol)
+            joint_tol = arm_tol
+            settle = min(policy_config.final_waypoint_settle_steps,
+                         getattr(expert.config.policy_config, "max_steps_per_waypoint", 10) - 2)
+            if (final and phase not in policy_config.final_waypoint_loose_phases
+                    and expert.steps_spent_in_waypoint < settle):
+                joint_tol = min(arm_tol, policy_config.final_waypoint_tolerance_joint)
+            limits = np.full(len(waypoint), joint_tol)
             base = expert.planner_joint_ranges.get("base")
             if base is not None:
                 limits[base[0]:base[1]] = base_tol

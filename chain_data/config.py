@@ -144,6 +144,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # Door expert: pulling or pushing the leaf, the arm stayed 0.05-0.09 rad behind (v9/v10 houses 4, 15,
     # 17, 25 and every ablation of house 4) and each lag ended in a replan of the same motion.
     waypoint_tolerance_joint_door: float = 0.10
+    final_waypoint_tolerance_joint: float = 0.0275  # last waypoint of a plan: the experts' own tolerance
+    final_waypoint_settle_steps: int = 8  # then the loose one; capped below the expert's waypoint cap (pick 10, door 30)
+    final_waypoint_loose_phases: tuple[str, ...] = ("OPEN_DOOR",)  # arm lags under the door's load
     block_door_leaf: bool = True  # opened leaf as A* obstacle for the second navigation
     pass_door: bool = True  # after the door: A* to a point in front of the doorway, then straight through
     pass_door_offsets_m: tuple[float, ...] = (0.6, 0.45)  # entry/exit distance from the doorway centre
