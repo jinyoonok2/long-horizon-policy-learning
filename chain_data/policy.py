@@ -439,6 +439,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                         entry[key] = round(float(value.min().item()), 4)
                 if entry["success"] == 0 and not any("start_valid" in b for b in batches):
                     entry.update(self._pick_start_check(planner, joint_positions[0]))
+                if entry["success"] == 0:
+                    entry["goals_inside"] = self._goals_inside_cuboids(goals[:, :3])
                 if len(batches) < 30:
                     batches.append(entry)
             except Exception as exc:  # diagnostics must not end the chain
@@ -447,6 +449,23 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
         planner.plan_batch = plan_batch
         planner._chain_diagnostics = True
+
+    def _goals_inside_cuboids(self, points: np.ndarray, margin: float = 0.03) -> dict[str, int]:
+        """World cuboids (robot frame) that contain goal TCP positions, grown by ``margin``: name -> count.
+
+        Pick-only c (stock spheres): most pregrasp batches ended IK_FAIL with a valid start state.
+        """
+        from scipy.spatial.transform import Rotation
+
+        inside: dict[str, int] = {}
+        for cuboid in getattr(self, "_pick_cuboids", []):
+            pose = np.asarray(cuboid.pose, dtype=float)
+            rotation = Rotation.from_quat(pose[3:], scalar_first=True).as_matrix()
+            local = (points - pose[:3]) @ rotation
+            count = int(np.sum(np.all(np.abs(local) <= np.asarray(cuboid.dims, dtype=float) / 2 + margin, axis=1)))
+            if count:
+                inside[str(cuboid.name)[:60]] = count
+        return inside
 
     def _pick_start_check(self, planner, joint_position) -> dict:
         """cuRobo's start-state check, and the world cuboids the start spheres penetrate (deepest first)."""
