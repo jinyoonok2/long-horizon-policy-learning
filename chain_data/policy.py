@@ -2,11 +2,12 @@
 
 The door part is LRL's ``NavThenDoorOpeningPolicy`` unchanged. After it finishes, the
 door is checked (openness threshold of the door task); then the arms return to the
-initial pose, A* (LRL's planner) drives to the pick approach pose chosen by the sampler,
+initial pose, the base crosses the doorway straight along its normal (A* to a point in
+front of it, then straight through), A* drives to the pick approach pose chosen by the sampler,
 a short straight approach removes the planner's grid error, and MolmoSpaces' cuRobo pick
 expert (the one behind MolmoBot's pick data) runs from there.
 
-Phase ids written per step (policy_phase): top-level stages 0-7, door sub-phases
+Phase ids written per step (policy_phase): top-level stages 0-8 (pass_door = 8), door sub-phases
 100 + DoorOpeningPhase, pick sub-phases 200 + PickAndPlacePhase index.
 """
 from collections import Counter
@@ -117,6 +118,7 @@ class ChainStage(str, Enum):
     APPROACH = "approach"
     PICK = "pick"
     DONE = "done"
+    PASS_DOOR = "pass_door"  # added after the others so earlier stage ids stay the same
 
 
 STAGE_IDS = {stage.value: i for i, stage in enumerate(ChainStage)}
@@ -304,6 +306,17 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
             cuboids = list(expert._get_collision_cuboids())
             server = len(cuboids)
+            if policy_config.pick_support_per_geom:
+                try:
+                    cuboids = self._support_per_geom(expert, cuboids)
+                except Exception as exc:  # keep the server's list; recorded
+                    log.exception("[CHAIN] support split failed")
+                    self.pick_result["support_split_error"] = f"{type(exc).__name__}: {exc}"[:300]
+            # A cuboid around the base at the start makes every trajectory invalid (start in collision).
+            overlap = [c.name for c in cuboids if box_overlaps_base(c.pose, c.dims)]
+            if overlap:
+                self.pick_result["start_overlap_dropped"] = overlap[:8]
+                cuboids = [c for c in cuboids if c.name not in set(overlap)]
             if policy_config.base_obstacles:
                 try:
                     cuboids += [Cuboid(**c) for c in self._base_slabs(True, self.pick_result)]
@@ -316,6 +329,44 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             self.pick_result["world_cuboids"] = dict(server_list=server, total=len(cuboids))
 
         expert._setup_collision_avoidance_config = setup
+
+    def _support_per_geom(self, expert, cuboids: list) -> list:
+        """Replace the support's whole-body AABB by one AABB per collidable static geom.
+
+        The body AABB of a table or counter reaches from the floor to its top, so a base standing
+        under the top's overhang starts inside it (v10 house 13: 507 free grasps, 4 mm approach error,
+        0 of 16 pregrasp plans). Per geom, the space under the top stays free.
+        """
+        from curobo.geom.types import Cuboid
+        from molmo_spaces.policy.solvers.object_manipulation.curobo_pick_and_place_planner_policy import (
+            RECEPTACLE_TYPES_THOR,
+        )
+        from molmo_spaces.utils.mj_model_and_data_utils import geom_aabb
+        from molmo_spaces.utils.pose import pose_mat_to_7d
+
+        env = self.task.env
+        model, data = env.current_model, env.current_data
+        om = env.object_managers[env.current_batch_index]
+        support = om.get_support_below(self.config.task_config.pickup_obj_name, RECEPTACLE_TYPES_THOR)
+        if not support:
+            return cuboids
+        if getattr(self, "_static_geoms_model", None) is not model:
+            self._static_geoms, self._static_geoms_model = static_collision_geoms(model), model
+        root = int(model.body_rootid[om.get_object_by_name(support).body_id])
+        static = self._static_geoms
+        geoms = static[model.body_rootid[model.geom_bodyid[static]] == root]
+        if len(geoms) == 0:
+            return cuboids
+        world_to_base = np.linalg.inv(np.asarray(env.robots[0].get_world_pose_tf_mat(), dtype=float))
+        parts = []
+        for geom in geoms:
+            center, size = geom_aabb(model, data, [int(geom)])
+            pose = np.eye(4)
+            pose[:3, 3] = center
+            parts.append(Cuboid(name=f"{support}#{int(geom)}", pose=pose_mat_to_7d(world_to_base @ pose).tolist(),
+                                dims=np.maximum(size, 1e-3).tolist()))
+        self.pick_result["support_split"] = dict(support=support, geoms=len(parts))
+        return [c for c in cuboids if c.name != support] + parts
 
     def _set_waypoint_tolerance(self, expert) -> None:
         """Per-group "waypoint reached" tolerance for the cuRobo experts (theirs: 0.0275 on every joint).
@@ -359,6 +410,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self._stage_counter = 0
         self._door_phases_checked = False
         self.nav_policy.goal_override = None
+        self._navigation_grid_ready = False
+        self._door_pass: dict[str, Any] = {}
 
     def reset(self):
         super().reset()
@@ -512,10 +565,146 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         if error <= policy_config.retract_tolerance_rad or self._stage_counter >= policy_config.retract_max_steps:
             if error > policy_config.retract_tolerance_rad:
                 log.warning("[CHAIN] retract timed out with %.3f rad left; continuing", error)
+            if self._start_door_pass():
+                return self._door_pass_action()
             self._start_object_navigation()
             return self._object_navigation_action()
         self._stage_counter += 1
         return action
+
+    def _prepare_navigation_grid(self) -> None:
+        """Once per chain after the door: block the opened leaf in LRL's A* grid, keep the unblocked one."""
+        if getattr(self, "_navigation_grid_ready", False):
+            return
+        self._navigation_grid_ready = True
+        self._unblocked_grid = self.nav_policy.nav_planner.downscaled_grid.copy()
+        if self.config.policy_config.block_door_leaf:
+            try:
+                self._block_door_leaf()
+            except Exception as exc:  # navigate without the leaf rather than lose the chain; recorded
+                log.exception("[CHAIN] could not block the door leaf")
+                self.pick_result["door_leaf_error"] = f"{type(exc).__name__}: {exc}"[:300]
+
+    def _keep_connected(self, goal: np.ndarray, z: float) -> bool:
+        """Undo the leaf block if it cuts the robot off from ``goal``; False if still not connected."""
+        if self._grid_connected(goal, z):
+            return True
+        if self.pick_result.get("door_leaf_cells_blocked") and not self.pick_result.get("door_leaf_block_reverted"):
+            # The grid is already shrunk by the robot radius, so the blocked leaf can close the doorway
+            # or enclose the robot (v10 house 1: 345 cells, "not reachable"): navigate without it.
+            planner = self.nav_policy.nav_planner
+            planner._downscaled_grid = self._unblocked_grid.copy()
+            planner._dt = None
+            planner._graph = None
+            self.pick_result["door_leaf_block_reverted"] = True
+            return self._grid_connected(goal, z)
+        return False
+
+    def _doorway_axes(self) -> tuple[np.ndarray, np.ndarray, float]:
+        """Centre (x, y), unit normal pointing away from the robot, and width of the opened doorway.
+
+        From the static geoms of the door's root body (frame posts and header; leaf and handle move).
+        """
+        from molmo_spaces.utils.mj_model_and_data_utils import geom_aabb
+
+        model, data = self.task.env.current_model, self.task.env.current_data
+        if getattr(self, "_static_geoms_model", None) is not model:
+            self._static_geoms, self._static_geoms_model = static_collision_geoms(model), model
+        doorway = int(model.body_rootid[model.body(self.config.task_config.door_body_name).id])
+        static = self._static_geoms
+        frame = static[model.body_rootid[model.geom_bodyid[static]] == doorway]
+        if len(frame) == 0:
+            raise ValueError("doorway has no static geoms")
+        center, size = geom_aabb(model, data, [int(g) for g in frame])
+        thin = int(np.argmin(size[:2]))
+        normal = np.zeros(2)
+        normal[thin] = 1.0
+        if np.dot(self._base_xy_yaw()[0] - center[:2], normal) > 0:
+            normal = -normal
+        return center[:2], normal, float(size[1 - thin])
+
+    def _start_door_pass(self) -> bool:
+        """Cross the doorway straight along its normal before planning to the object.
+
+        LRL's A* treats the robot as a 0.35 m disc, so in a 0.9 m doorway the base centre has a
+        0.2 m band; the RB-Y1 base corners reach 0.47 m and the arms stick out, so paths that cross
+        at an angle caught the frame (v9 house 3 twice, v10 house 3: base and shoulder links in
+        contact, "failure to progress"). A* drives to a point in front of the doorway centre, then
+        the base drives straight through to a point behind it.
+        """
+        policy_config = self.config.policy_config
+        self._prepare_navigation_grid()
+        if not policy_config.pass_door:
+            return False
+        record = self.pick_result.setdefault("door_pass", {})
+        try:
+            center, normal, width = self._doorway_axes()
+            z = float(self.robot_view.base.pose[2, 3])
+            entry = exit_ = None
+            for offset in policy_config.pass_door_offsets_m:
+                if self._grid_free(center - offset * normal, z) and self._grid_free(center + offset * normal, z):
+                    entry, exit_ = center - offset * normal, center + offset * normal
+                    record["offset_m"] = offset
+                    break
+            record.update(center=np.round(center, 3).tolist(), normal=normal.tolist(), width_m=round(width, 3))
+            if entry is None:
+                record["skipped"] = "entry_or_exit_not_free"
+                return False
+            if not self._keep_connected(entry, z):
+                record["skipped"] = "entry_not_connected"
+                return False
+        except Exception as exc:  # plan straight to the object instead; recorded
+            log.exception("[CHAIN] door pass setup failed")
+            record["skipped"] = f"{type(exc).__name__}: {exc}"[:200]
+            return False
+        yaw = float(np.arctan2(normal[1], normal[0]))
+        self._door_pass = dict(entry=entry, exit=exit_, yaw=yaw, aligned=False)
+        self.nav_policy.reset()
+        quat = np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
+        self.nav_policy.goal_override = (np.array([entry[0], entry[1], z]), quat)
+        self._door_pass["navigating"] = True
+        self._enter(ChainStage.PASS_DOOR)
+        return True
+
+    def _door_pass_action(self):
+        policy_config = self.config.policy_config
+        state, record = self._door_pass, self.pick_result["door_pass"]
+        xy, yaw = self._base_xy_yaw()
+        if state["navigating"]:
+            nav_action = self.nav_policy.get_action(None)
+            if not nav_action.get("done", False):
+                return nav_action
+            state["navigating"] = False
+            record["entry_nav_success"] = bool(nav_action.get("navigation_success", True))
+            record["entry_error_m"] = round(float(np.linalg.norm(state["entry"] - xy)), 3)
+            if record["entry_error_m"] > policy_config.pass_door_entry_max_error_m:
+                record["skipped"] = "entry_not_reached"
+                self._start_object_navigation()
+                return self._object_navigation_action()
+            self._stage_counter = 0
+        target = state["exit"] if state["aligned"] else state["entry"]
+        distance = float(np.linalg.norm(target - xy))
+        yaw_error = abs(self._normalize_angle(state["yaw"] - yaw))
+        if not state["aligned"] and distance <= 0.04 and yaw_error <= 0.05:
+            state["aligned"] = True
+            target, distance = state["exit"], float(np.linalg.norm(state["exit"] - xy))
+        if (state["aligned"] and distance <= 0.06) or self._stage_counter >= policy_config.pass_door_max_steps:
+            record.update(crossed=bool(state["aligned"] and distance <= 0.06), steps=self._stage_counter,
+                          exit_error_m=round(float(np.linalg.norm(state["exit"] - xy)), 3))
+            if not record["crossed"]:
+                record["contacts"] = self._robot_contacts()
+            self._start_object_navigation()
+            return self._object_navigation_action()
+        delta = target - xy
+        if distance > policy_config.pass_door_step_m:
+            delta = delta / distance * policy_config.pass_door_step_m
+        dyaw = float(np.clip(self._normalize_angle(state["yaw"] - yaw), -policy_config.approach_step_rad,
+                             policy_config.approach_step_rad))
+        if yaw_error > policy_config.approach_turn_first_rad:
+            delta = np.zeros(2)
+        yaw_joint = float(np.asarray(self.robot_view.get_move_group("base").joint_pos, dtype=float)[2])
+        self._stage_counter += 1
+        return {"base": np.array([xy[0] + delta[0], xy[1] + delta[1], yaw_joint + dyaw])}
 
     def _block_door_leaf(self) -> None:
         """Mark the opened door leaf as non-navigable in the A* grid.
@@ -559,13 +748,33 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         target = PickNavTarget(name=task_config.pickup_obj_name, position=obj_position)
         self.task.nav_objs = [[target] for _ in self.task.env.mj_datas]
         self.nav_policy.reset()
-        if self.config.policy_config.block_door_leaf:
-            try:
-                self._block_door_leaf()
-            except Exception as exc:  # navigate without the leaf rather than lose the chain; recorded
-                log.exception("[CHAIN] could not block the door leaf")
-                self.pick_result["door_leaf_error"] = f"{type(exc).__name__}: {exc}"[:300]
+        self._prepare_navigation_grid()
         z = float(self.robot_view.base.pose[2, 3])
+        goal = self._object_navigation_goal(approach, z)
+        if not self._keep_connected(goal, z):
+            self.pick_result["goal_not_connected"] = True  # A* will report it; recorded for the summary
+        goal = self._object_navigation_goal(approach, z)
+        yaw = approach[2]
+        quat = np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
+        self.nav_policy.goal_override = (np.array([goal[0], goal[1], z]), quat)
+        self._enter(ChainStage.NAVIGATE_OBJECT)
+
+    def _grid_connected(self, goal: np.ndarray, z: float) -> bool:
+        """Robot cell (or the nearest free cell, as A* snaps to it) and goal cell in one free region."""
+        from scipy import ndimage
+
+        planner = self.nav_policy.nav_planner
+        grid = planner.downscaled_grid
+        labels, _ = ndimage.label(grid)
+        _, nearest = ndimage.distance_transform_edt(~grid, return_indices=True)
+        cells = []
+        for xy in (self._base_xy_yaw()[0], goal):
+            r, c = planner.discretize_location(np.array([xy[0], xy[1], z]))
+            r, c = min(max(r, 0), grid.shape[0] - 1), min(max(c, 0), grid.shape[1] - 1)
+            cells.append(labels[nearest[0][r, c], nearest[1][r, c]])
+        return bool(cells[0] and cells[0] == cells[1])
+
+    def _object_navigation_goal(self, approach: np.ndarray, z: float) -> np.ndarray:
         yaw = approach[2]
         # Drive to a point behind the approach pose on the line facing the object, turn there and
         # finish straight ahead: the arms stick out in front of the 0.35 m safety radius, and turning
@@ -579,9 +788,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 goal = candidate
                 self.pick_result["pre_approach_offset_m"] = float(offset)
                 break
-        quat = np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
-        self.nav_policy.goal_override = (np.array([goal[0], goal[1], z]), quat)
-        self._enter(ChainStage.NAVIGATE_OBJECT)
+        return goal
 
     def _grid_free(self, xy: np.ndarray, z: float) -> bool:
         planner = self.nav_policy.nav_planner
@@ -746,6 +953,14 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             return action
         if self.stage == ChainStage.RETRACT:
             return self._retract_action()
+        if self.stage == ChainStage.PASS_DOOR:
+            try:
+                return self._door_pass_action()
+            except Exception as exc:  # new stage (v11): fall back to planning to the object; recorded
+                log.exception("[CHAIN] door pass failed")
+                self.pick_result.setdefault("door_pass", {})["error"] = f"{type(exc).__name__}: {exc}"[:300]
+                self._start_object_navigation()
+                return self._object_navigation_action()
         if self.stage == ChainStage.NAVIGATE_OBJECT:
             return self._object_navigation_action()
         if self.stage == ChainStage.APPROACH:

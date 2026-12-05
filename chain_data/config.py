@@ -141,7 +141,13 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     waypoint_tolerance_base: float | None = 0.06  # x, y [m] and yaw [rad]; None = experts' 0.0275
     waypoint_tolerance_joint: float = 0.05  # torso and arm joints [rad]
     block_door_leaf: bool = True  # opened leaf as A* obstacle for the second navigation
+    pass_door: bool = True  # after the door: A* to a point in front of the doorway, then straight through
+    pass_door_offsets_m: tuple[float, ...] = (0.6, 0.45)  # entry/exit distance from the doorway centre
+    pass_door_entry_max_error_m: float = 0.3  # farther from the entry after A*: plan to the object directly
+    pass_door_step_m: float = 0.06
+    pass_door_max_steps: int = 120
     pick_local_world: bool = True  # local cuRobo pick planning gets the obstacles the planner server gets
+    pick_support_per_geom: bool = True  # support as one AABB per geom (body AABB fills the space under a top)
     base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds
     base_obstacle_radius_m: float = 1.0  # from the base centre to the geom's box (x, y)
     base_obstacle_top_m: float = 0.45  # slabs reach from the floor to here (base box top 0.40 m)
@@ -151,7 +157,10 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # Off: in v8 it grew the world 3x (house 1: ~270 -> 845 cuboids incl. visual geoms, 0.2 m activation)
     # and door planning failed (FINETUNE_TRAJOPT_FAIL / IK_FAIL) where v7 planned.
     door_unique_cuboid_names: bool = False
-    door_frame_obstacle: bool = True  # frame of the door being opened (static geoms of its doorway)
+    # Frame of the door being opened (static geoms of its doorway). Off: with it, pre-grasp planning
+    # failed in samples that plan without it (ablation B, house 1), and v10 door planning failed in
+    # 4 of 8 chains vs 2 of 25 in v7; v7's 'doorway' contacts may have been the leaf (same root body).
+    door_frame_obstacle: bool = False
     door_frame_phases: tuple[str, ...] = ("REACH_PRE_GRASP",)  # v7 arm contacts were here; grasp goes close
     door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable
     door_leaf_extra_m: float = 0.08  # handle to far edge of the leaf
