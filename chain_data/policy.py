@@ -93,6 +93,48 @@ def turn_point_offset(model, data, geoms, approach, z0, offsets, policy_config) 
     return None, best
 
 
+def doorway_gap(model, data, center, normal, half_depth, z0, z_lo=0.03, z_hi=1.6, search=1.2):
+    """Free stretch across a doorway along the whole crossing path, from every collidable geom.
+
+    Pilot v11 houses 3 and 6: the base drove straight along the centre of the doorway's static geoms
+    (1.9-2.0 m wide, frame included) and hit the opened leaf and its handle, which stand in the
+    opening next to the hinge. Here every collidable non-robot geom (walls, frame, leaf, handle,
+    furniture) whose world AABB reaches into the band |n| <= half_depth around the doorway and
+    z0+z_lo..z0+z_hi blocks its interval along the tangent t = (-n_y, n_x). Returns the free
+    interval (t_lo, t_hi) relative to ``center`` that overlaps |t| <= 0.5 most (widest on ties), or None.
+    """
+    from molmo_spaces.utils.mj_model_and_data_utils import geom_aabb
+
+    center, normal = np.asarray(center, dtype=float)[:2], np.asarray(normal, dtype=float)[:2]
+    tangent = np.array([-normal[1], normal[0]])
+    robot = np.array([model.body(int(model.body_rootid[b])).name.startswith("robot_") for b in range(model.nbody)])
+    collidable = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+    plane = model.geom_type == mujoco.mjtGeom.mjGEOM_PLANE
+    reach = np.hypot(search, half_depth)
+    near = np.where(collidable & ~plane & ~robot[model.geom_bodyid]
+                    & (np.linalg.norm(data.geom_xpos[:, :2] - center, axis=1) <= reach + model.geom_rbound))[0]
+    blocked = [(-np.inf, -search), (search, np.inf)]
+    for geom in near:
+        middle, size = geom_aabb(model, data, [int(geom)])
+        lo, hi = middle - size / 2, middle + size / 2
+        if hi[2] < z0 + z_lo or lo[2] > z0 + z_hi:
+            continue
+        corners = np.array([[x, y] for x in (lo[0], hi[0]) for y in (lo[1], hi[1])]) - center
+        along_n, along_t = corners @ normal, corners @ tangent
+        if along_n.max() < -half_depth or along_n.min() > half_depth:
+            continue
+        blocked.append((float(along_t.min()), float(along_t.max())))
+    blocked.sort()
+    gaps, reach_t = [], blocked[0][1]
+    for lo, hi in blocked[1:]:
+        if lo > reach_t:
+            gaps.append((reach_t, lo))
+        reach_t = max(reach_t, hi)
+    if not gaps:
+        return None
+    return max(gaps, key=lambda g: (max(0.0, min(g[1], 0.5) - max(g[0], -0.5)), g[1] - g[0]))
+
+
 def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_count, in_robot_frame=True,
                       margin: float = 0.0):
     """Static geometry next to the robot as cuRobo cuboids from the floor to ``top`` above the base.
@@ -362,8 +404,85 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             expert.planner.motion_gen.update_world(world)
             expert.planner.world_config = world
             self.pick_result["world_cuboids"] = dict(server_list=server, total=len(cuboids))
+            self._pick_cuboids = cuboids
+            self._install_pick_diagnostics(expert)
 
         expert._setup_collision_avoidance_config = setup
+
+    def _install_pick_diagnostics(self, expert) -> None:
+        """Record cuRobo's verdict on each pick planning batch.
+
+        v10/v11: every pick that was reached ended with 0 plans ("no planned trajectory"), and the
+        expert logs only success counts. Per batch: status, smallest goal distance from the base
+        origin (robot frame), best position/rotation error, and (first failed batch) whether the
+        start state is valid and which world cuboids the robot's spheres already penetrate.
+        """
+        planner = getattr(expert, "planner", None)
+        if planner is None or getattr(planner, "_chain_diagnostics", False):
+            return
+        original = planner.plan_batch
+        batches = self.pick_result.setdefault("plan_batches", [])
+
+        def plan_batch(joint_positions, goal_pose_lists, *args, **kwargs):
+            result = original(joint_positions, goal_pose_lists, *args, **kwargs)
+            try:
+                status = getattr(result, "status", None)
+                goals = np.asarray(goal_pose_lists, dtype=float)
+                entry = dict(phase=str(getattr(getattr(expert, "current_phase", None), "name", "")),
+                             n=len(goal_pose_lists), success=int(result.success.sum().item()),
+                             status=str(getattr(status, "name", status)),
+                             goal_dist_m=round(float(np.min(np.linalg.norm(goals[:, :2], axis=1))), 3),
+                             goal_z_m=round(float(np.median(goals[:, 2])), 3))
+                for key in ("position_error", "rotation_error"):
+                    value = getattr(result, key, None)
+                    if value is not None and value.numel():
+                        entry[key] = round(float(value.min().item()), 4)
+                if entry["success"] == 0 and not any("start_valid" in b for b in batches):
+                    entry.update(self._pick_start_check(planner, joint_positions[0]))
+                if len(batches) < 30:
+                    batches.append(entry)
+            except Exception as exc:  # diagnostics must not end the chain
+                self.pick_result["plan_batch_record_error"] = f"{type(exc).__name__}: {exc}"[:200]
+            return result
+
+        planner.plan_batch = plan_batch
+        planner._chain_diagnostics = True
+
+    def _pick_start_check(self, planner, joint_position) -> dict:
+        """cuRobo's start-state check, and the world cuboids the start spheres penetrate (deepest first)."""
+        import torch
+        from curobo.types.robot import JointState
+        from scipy.spatial.transform import Rotation
+
+        motion_gen = planner.motion_gen
+        position = planner.tensor_args.to_device(torch.tensor([list(joint_position)], dtype=torch.float32))
+        state = JointState.from_position(position, joint_names=planner.joint_names)
+        state = state.get_ordered_joint_state(motion_gen.kinematics.joint_names)
+        valid, status = motion_gen.check_start_state(state)
+        out = dict(start_valid=bool(valid), start_status=str(getattr(status, "name", status)))
+        spheres = motion_gen.kinematics.get_state(state.position).link_spheres_tensor.view(-1, 4).cpu().numpy()
+        names = {}
+        try:
+            kin = motion_gen.kinematics.kinematics_config
+            index_to_name = {v: k for k, v in kin.link_name_to_idx_map.items()}
+            names = {i: index_to_name.get(int(l), str(int(l))) for i, l in enumerate(kin.link_sphere_idx_map.cpu().numpy())}
+        except Exception:
+            pass
+        worst = []
+        used = spheres[:, 3] > 0
+        for cuboid in getattr(self, "_pick_cuboids", []):
+            pose = np.asarray(cuboid.pose, dtype=float)
+            rotation = Rotation.from_quat(pose[3:], scalar_first=True).as_matrix()
+            local = (spheres[:, :3] - pose[:3]) @ rotation
+            q = np.abs(local) - np.asarray(cuboid.dims, dtype=float) / 2
+            distance = np.linalg.norm(np.maximum(q, 0.0), axis=1) + np.minimum(q.max(1), 0.0) - spheres[:, 3]
+            distance[~used] = np.inf
+            k = int(np.argmin(distance))
+            if distance[k] < 0.02:
+                worst.append((round(float(distance[k]), 4), cuboid.name, names.get(k, str(k))))
+        worst.sort()
+        out["start_penetrations"] = [[name, link, depth] for depth, name, link in worst[:6]]
+        return out
 
     def _support_per_geom(self, expert, cuboids: list) -> list:
         """Replace the support's whole-body AABB by one AABB per collidable static geom.
@@ -676,6 +795,20 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         try:
             center, normal, width = self._doorway_axes()
             z = float(self.robot_view.base.pose[2, 3])
+            if policy_config.pass_door_gap:
+                # Cross through the middle of the free gap (leaves, handles, frame) rather than the
+                # centre of the frame: a double door's other leaf can stay closed (v11 houses 3, 6).
+                model, data = self.task.env.current_model, self.task.env.current_data
+                depth = max(policy_config.pass_door_offsets_m) + 0.4  # base reaches 0.39 m ahead
+                gap = doorway_gap(model, data, center, normal, depth, z)
+                tangent = np.array([-normal[1], normal[0]])
+                record["frame_center"] = np.round(center, 3).tolist()
+                if gap is None:
+                    record["gap_m"] = 0.0
+                else:
+                    record["gap_m"] = round(gap[1] - gap[0], 3)
+                    record["gap_shift_m"] = round(float(np.mean(gap)), 3)
+                    center = center + float(np.mean(gap)) * tangent
             entry = exit_ = None
             for offset in policy_config.pass_door_offsets_m:
                 if self._grid_free(center - offset * normal, z) and self._grid_free(center + offset * normal, z):
@@ -968,6 +1101,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 self._install_pick_world(self._pick_policy)
                 check_phase_names(self._pick_policy.get_all_phases(), PICK_PHASES, "pick")
             self._safe_record_timeout(self._pick_policy, "pick")
+            self._install_pick_diagnostics(self._pick_policy)  # also without the local world (replans)
             action = self._pick_policy.get_action(observation)
         except Exception as exc:  # the expert's own failures end the chain; the record keeps the message
             message = str(exc)
@@ -992,9 +1126,30 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             return self._done_action(chain_success=True)
         return action
 
+    def _start_pick_only(self):
+        """Diagnostic mode (policy.pick_only): the base starts at the sampled approach pose, only the pick runs.
+
+        Every chain that reached the pick in v10/v11 failed there, after 300-600 steps of door and
+        navigation. Same sampled tasks, same pick code, minutes per trial instead of a whole chain.
+        """
+        approach = np.asarray(self.config.task_config.pick_approach_pose, dtype=float)
+        pose = np.eye(4)
+        pose[:3, 3] = [approach[0], approach[1], float(self.robot_view.base.pose[2, 3])]
+        pose[:2, :2] = [[np.cos(approach[2]), -np.sin(approach[2])], [np.sin(approach[2]), np.cos(approach[2])]]
+        self.robot_view.base.pose = pose
+        model, data = self.task.env.current_model, self.task.env.current_data
+        data.qvel[:] = 0.0
+        mujoco.mj_forward(model, data)
+        self.pick_result["pick_only"] = True
+        self.pick_result["start_contacts"] = self._robot_contacts()
+        self._enter(ChainStage.PICK)
+        return self.robot_view.get_noop_ctrl_dict()
+
     # ---- main ---------------------------------------------------------------------------
     def get_action(self, observation):
         self._count()
+        if self.config.policy_config.pick_only and self.stage == ChainStage.NAVIGATE_DOOR:
+            return self._start_pick_only()
         if self.stage in (ChainStage.NAVIGATE_DOOR, ChainStage.FINAL_ALIGN, ChainStage.DOOR_OPENING):
             door_steps = self.stage_steps.get(ChainStage.DOOR_OPENING.value, 0)
             if door_steps > self.config.policy_config.door_max_steps:

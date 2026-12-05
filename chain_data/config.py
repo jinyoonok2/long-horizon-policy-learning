@@ -150,6 +150,8 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pass_door_entry_max_error_m: float = 0.3  # farther from the entry after A*: plan to the object directly
     pass_door_step_m: float = 0.06
     pass_door_max_steps: int = 120
+    pass_door_gap: bool = True  # cross through the middle of the free gap (double doors: other leaf closed)
+    pick_only: bool = False  # diagnostic: base starts at the approach pose, only the pick expert runs
     pick_local_world: bool = True  # local cuRobo pick planning gets the obstacles the planner server gets
     pick_support_per_geom: bool = True  # support as one AABB per geom (body AABB fills the space under a top)
     base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds
