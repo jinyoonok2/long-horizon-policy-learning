@@ -57,6 +57,18 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         self.pick_candidates: list[dict] = []
         self.rejections: Counter[str] = Counter()
         self.trial_index = 0
+        self.house_trials: Counter[int] = Counter()
+
+    def is_house_sampling_complete(self, house_index: int | None = None) -> bool:
+        """True once samples_per_house trials are recorded for the house (LRL runner stop hook).
+
+        LRL's runner writes every trial to its own checkpoint and never fills the list that its
+        samples_per_house check counts, so a house ran until 10 sampling failures in a row (pilot
+        v3: up to 5 trials in one house, 1 in another). After HouseInvalidForTask the runner calls
+        this and ends the house when it returns True. (LRL uses it only with enumerate_all_doors.)
+        """
+        house = self.current_house_index if house_index is None else house_index
+        return self.house_trials[house] >= self.config.task_sampler_config.samples_per_house
 
     # ---- scene ---------------------------------------------------------------------------
     def add_auxiliary_objects(self, spec) -> None:
@@ -102,6 +114,7 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         policy = getattr(task, "_registered_policy", None)
         task_config = task.config.task_config
         self.trial_index += 1
+        self.house_trials[self.current_house_index] += 1
         record = dict(
             schema_version=1, house_index=self.current_house_index, trial=self.trial_index, seed=seed,
             success=bool(success), termination_reason=termination_reason,
@@ -128,6 +141,9 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         return pair is not None and (pair[0] in rooms or pair[1] in rooms)
 
     def _sample_door_and_place_robot(self, env, door_body_names: list[str]):
+        if self.is_house_sampling_complete():
+            raise HouseInvalidForTask(f"{self.house_trials[self.current_house_index]} trials recorded "
+                                      "(samples_per_house)")
         doors = [d for d in door_body_names if self._pick_room_has_candidates(d)]
         if not doors:
             self.rejections["house_no_door_to_pick_room"] += 1
