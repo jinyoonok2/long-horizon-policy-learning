@@ -507,6 +507,38 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 inside[key] = max(inside.get(key, 0), count)
         return inside
 
+    def _lift_state(self) -> dict:
+        """Why the lift test failed: object rise, what the object touches, what the gripper holds.
+
+        Pick-only l: several picks planned and ran to the end with the gripper not fully closed,
+        yet the object was not lifted (test: rise >= 1 cm and touching only the robot).
+        """
+        env = self.task.env
+        model, data = env.current_model, env.current_data
+        om = env.object_managers[env.current_batch_index]
+        name = self.config.task_config.pickup_obj_name
+        obj = om.get_object_by_name(name)
+        rise = float(obj.position[2] - self.config.task_config.pickup_obj_start_pose[2])
+        moved = float(np.linalg.norm(np.asarray(obj.position[:2]) - np.asarray(self.config.task_config.pickup_obj_start_pose[:2])))
+        target_root = int(model.body_rootid[obj.body_id])
+        touches, fingers = {}, {}
+        for i in range(data.ncon):
+            contact = data.contact[i]
+            bodies = [int(model.geom_bodyid[g]) for g in (contact.geom1, contact.geom2)]
+            roots = [int(model.body_rootid[b]) for b in bodies]
+            names = [model.body(b).name for b in bodies]
+            if (roots[0] == target_root) != (roots[1] == target_root):
+                other = names[1] if roots[0] == target_root else names[0]
+                touches[other.removeprefix("robot_0/")[:50]] = round(min(touches.get(other, 0.0), float(contact.dist)), 4)
+            for k in (0, 1):
+                if names[k].startswith("robot_0/ee_finger"):
+                    other = model.body(int(model.body_rootid[bodies[1 - k]])).name
+                    fingers[names[k].removeprefix("robot_0/")] = other[:50]
+        arm = self._pick_policy.arm_side
+        gripper = np.asarray(self.robot_view.get_move_group(f"{arm}_gripper").joint_pos, dtype=float)
+        return dict(rise_m=round(rise, 4), xy_moved_m=round(moved, 4), object_touches=touches,
+                    finger_contacts=fingers, gripper=np.round(gripper, 4).tolist())
+
     def _pick_start_check(self, planner, joint_position) -> dict:
         """cuRobo's start-state check, and the world cuboids the start spheres penetrate (deepest first)."""
         import torch
@@ -1246,6 +1278,10 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             self.pick_result["lifted"] = lifted
             self.pick_result["arm"] = self._pick_policy.arm_side
             if not lifted:
+                try:
+                    self.pick_result["lift_state"] = self._lift_state()
+                except Exception as exc:  # diagnostics must not end the chain differently
+                    self.pick_result["lift_state_error"] = f"{type(exc).__name__}: {exc}"[:200]
                 return self._fail(ChainStage.PICK, "object_not_lifted")
             self._enter(ChainStage.DONE)
             return self._done_action(chain_success=True)
