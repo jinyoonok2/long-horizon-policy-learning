@@ -108,6 +108,37 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         super().__init__(config, task)
         self._init_chain_state()
 
+    @property
+    def opening_policy(self):
+        policy = NavThenDoorOpeningPolicy.opening_policy.fget(self)
+        self._set_waypoint_tolerance(policy)
+        return policy
+
+    def _set_waypoint_tolerance(self, expert) -> None:
+        """Per-group "waypoint reached" tolerance for the cuRobo experts (theirs: 0.0275 on every joint).
+
+        Pilot v4 waypoint timeouts: the arm tracked exactly but the position-controlled holonomic base
+        stayed 2.9-3.7 cm behind base waypoints (pick pregrasp, door), and while pulling a door
+        (randomised stiffness and damping) the arm stayed 0.029-0.038 rad behind. Each timeout
+        replanned the same motion from scratch until the expert gave up.
+        """
+        policy_config = self.config.policy_config
+        base_tol, arm_tol = policy_config.waypoint_tolerance_base, policy_config.waypoint_tolerance_joint
+        if base_tol is None or getattr(expert, "_chain_waypoint_tolerance", False):
+            return
+
+        def reached(waypoint, tolerance=None):
+            current = np.asarray(expert._get_current_joint_positions(), dtype=float)
+            waypoint = np.asarray(waypoint, dtype=float)
+            limits = np.full(len(waypoint), arm_tol)
+            base = expert.planner_joint_ranges.get("base")
+            if base is not None:
+                limits[base[0]:base[1]] = base_tol
+            return bool(np.all(np.abs(current[: len(waypoint)] - waypoint) < limits))
+
+        expert._is_waypoint_reached = reached
+        expert._chain_waypoint_tolerance = True
+
     def _init_chain_state(self) -> None:
         self.stage = ChainStage.NAVIGATE_DOOR
         self._pick_policy = None
@@ -429,6 +460,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 pick_config = self.pick_config(self.config)
                 self._pick_policy = pick_config.policy_config.policy_cls(pick_config, self.task)
                 self._pick_policy.reset()  # pick data generation resets the expert after creating it
+                self._set_waypoint_tolerance(self._pick_policy)
                 check_phase_names(self._pick_policy.get_all_phases(), PICK_PHASES, "pick")
             self._safe_record_timeout(self._pick_policy, "pick")
             action = self._pick_policy.get_action(observation)
