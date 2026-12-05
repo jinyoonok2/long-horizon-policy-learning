@@ -163,7 +163,10 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_local_world: bool = True  # local cuRobo pick planning gets the obstacles the planner server gets
     pick_support_per_geom: bool = True  # support as one AABB per geom (body AABB fills the space under a top)
     pick_world_exclude_target: bool = False  # True: target out of the pick world (g: approach then hit it)
-    pick_pregrasp_offset_m: float | None = 0.08  # MolmoBot 0.02: pregrasp inside the target's AABB
+    pick_target_per_geom: bool = True  # target as one AABB per collidable geom (body AABB holds the pregrasp)
+    # None = MolmoBot's 0.02. Pick-only i (0.08): house 6 planned, but house 1 no longer lifted (GRASP moves
+    # offset + 1 cm in joint-interpolated steps) and house 4's vase still held the pregrasp in its AABB.
+    pick_pregrasp_offset_m: float | None = None
     pick_drop_start_penetrations: bool = True  # cuboids the start spheres already penetrate are left out
     pick_start_penetration_m: float = 0.002
     base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds

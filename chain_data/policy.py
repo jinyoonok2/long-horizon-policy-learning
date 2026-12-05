@@ -394,6 +394,12 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 except Exception as exc:  # keep the server's list; recorded
                     log.exception("[CHAIN] support split failed")
                     self.pick_result["support_split_error"] = f"{type(exc).__name__}: {exc}"[:300]
+            if policy_config.pick_target_per_geom:
+                try:
+                    cuboids = self._target_per_geom(expert, cuboids)
+                except Exception as exc:  # keep the body AABB; recorded
+                    log.exception("[CHAIN] target split failed")
+                    self.pick_result["target_split_error"] = f"{type(exc).__name__}: {exc}"[:300]
             # A cuboid around the base at the start makes every trajectory invalid (start in collision).
             overlap = [c.name for c in cuboids if box_overlaps_base(c.pose, c.dims)]
             if overlap:
@@ -404,8 +410,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 # target's AABB contains the fingers of most side grasps, so cuRobo found no IK (pick-only
                 # c: IK_FAIL in 11 of 15 trials; the same tasks planned without a world). Without the
                 # target, though, picks that lifted in c failed (g, houses 1 and 3: the approach is no
-                # longer kept off the object), so the default keeps it and backs the pregrasp off
-                # further (pick_pregrasp_offset_m).
+                # longer kept off the object), so the default keeps it as one box per geom
+                # (pick_target_per_geom).
                 target = self.config.task_config.pickup_obj_name
                 if any(c.name == target for c in cuboids):
                     cuboids = [c for c in cuboids if c.name != target]
@@ -497,7 +503,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             local = (points - pose[:3]) @ rotation
             count = int(np.sum(np.all(np.abs(local) <= np.asarray(cuboid.dims, dtype=float) / 2 + margin, axis=1)))
             if count:
-                inside[str(cuboid.name)[:60]] = count
+                key = str(cuboid.name).split("#")[0][:60]
+                inside[key] = max(inside.get(key, 0), count)
         return inside
 
     def _pick_start_check(self, planner, joint_position) -> dict:
@@ -547,6 +554,38 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             k = int(np.argmin(distance))
             out.append((float(distance[k]), str(cuboid.name), names.get(k, str(k))))
         return out
+
+    def _target_per_geom(self, expert, cuboids: list) -> list:
+        """Replace the target's body AABB by one AABB per collidable geom of the object (it moves, so all geoms).
+
+        Pick-only i (pregrasp backed off 8 cm): house 4's vase still held all four pregrasp TCP points
+        of each batch inside its body AABB (IK_FAIL). Per geom (convex pieces), the box follows the shape.
+        """
+        from curobo.geom.types import Cuboid
+        from molmo_spaces.utils.mj_model_and_data_utils import descendant_geoms, geom_aabb
+        from molmo_spaces.utils.pose import pose_mat_to_7d
+
+        env = self.task.env
+        model, data = env.current_model, env.current_data
+        om = env.object_managers[env.current_batch_index]
+        name = self.config.task_config.pickup_obj_name
+        if not any(c.name == name for c in cuboids):
+            return cuboids
+        body = om.get_object_by_name(name).body_id
+        geoms = [g for g in descendant_geoms(model, body, visual_only=False)
+                 if model.geom_contype[g] != 0 or model.geom_conaffinity[g] != 0]
+        if not geoms:
+            return cuboids
+        world_to_base = np.linalg.inv(np.asarray(env.robots[0].get_world_pose_tf_mat(), dtype=float))
+        parts = []
+        for geom in geoms:
+            center, size = geom_aabb(model, data, [int(geom)])
+            pose = np.eye(4)
+            pose[:3, 3] = center
+            parts.append(Cuboid(name=f"{name}#{int(geom)}", pose=pose_mat_to_7d(world_to_base @ pose).tolist(),
+                                dims=np.maximum(size, 1e-3).tolist()))
+        self.pick_result["target_split"] = dict(geoms=len(parts))
+        return [c for c in cuboids if c.name != name] + parts
 
     def _support_per_geom(self, expert, cuboids: list) -> list:
         """Replace the support's whole-body AABB by one AABB per collidable static geom.
