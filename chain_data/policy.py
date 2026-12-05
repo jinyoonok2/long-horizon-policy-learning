@@ -349,6 +349,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.stage_entry_step: dict[str, int] = {}
         self.failure_stage: str | None = None
         self.failure_reason: str | None = None
+        self.failure_state: dict[str, Any] = {}
         self.door_result: dict[str, Any] = {}
         self.door_world: dict[str, Any] = {}  # door expert's cuRobo world additions (door_result is rebuilt)
         self.pick_result: dict[str, Any] = {}
@@ -400,7 +401,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     stage_entry_step=dict(self.stage_entry_step),
                     door_result=self.door_result, door_world=self.door_world, pick_result=self.pick_result,
                     approach_error=self.approach_error, waypoint_timeouts=self.waypoint_timeouts,
-                    timeout_record_error=self.timeout_record_error)
+                    timeout_record_error=self.timeout_record_error, failure_state=self.failure_state)
 
     def get_info(self) -> dict:
         info = super().get_info()
@@ -460,6 +461,13 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         # converts every action value to float (a string here raised ValueError in pilot 7055439).
         log.warning("[CHAIN] failed in %s: %s", stage.value, reason)
         self.failure_stage, self.failure_reason = stage.value, reason
+        try:  # what the robot touches when the chain fails (v9: navigation stuck after the door)
+            pose = np.asarray(self.task.env.robots[0].get_world_pose_tf_mat(), dtype=float)
+            self.failure_state = dict(contacts=self._robot_contacts(),
+                                      base_xy_yaw=[round(float(pose[0, 3]), 3), round(float(pose[1, 3]), 3),
+                                                   round(float(np.arctan2(pose[1, 0], pose[0, 0])), 3)])
+        except Exception as exc:
+            self.failure_state = dict(error=f"{type(exc).__name__}: {exc}"[:200])
         self._enter(ChainStage.DONE)
         return self._done_action(chain_success=False, **metadata)
 
