@@ -869,6 +869,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.stage = ChainStage.NAVIGATE_DOOR
         self._pick_policy = None
         self._pick_support_name = None
+        self._pick_gripper_command = None
         self.stage_steps: dict[str, int] = {}
         self.stage_entry_step: dict[str, int] = {}
         self.failure_stage: str | None = None
@@ -1459,9 +1460,18 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             return self._fail(ChainStage.PICK, "pick_expert_error")
         arm = getattr(self._pick_policy, "arm_side", None)
         close = self.config.policy_config.pick_gripper_close_command
-        if close is not None and arm and f"{arm}_gripper" in action:
-            if float(np.asarray(action[f"{arm}_gripper"], dtype=float).ravel()[0]) > 0:
-                action[f"{arm}_gripper"] = float(close)
+        key = f"{arm}_gripper"
+        if close is not None and arm and key in action:
+            if float(np.asarray(action[key], dtype=float).ravel()[0]) > 0:
+                action[key] = float(close)
+        if arm and key in action:
+            self._pick_gripper_command = action[key]
+        elif (arm and self.config.policy_config.pick_persist_gripper and not action.get("done", False)
+                and self._pick_gripper_command is not None):
+            # The expert returns {} on phase changes (GRASP -> LIFT -> DONE); a missing gripper key puts the
+            # finger motor on its noop command (0 N), so the grasped object loses its grip for that step.
+            action = {**action, key: self._pick_gripper_command}
+            self.pick_result["gripper_filled"] = self.pick_result.get("gripper_filled", 0) + 1
         try:
             self._trace_grasp(self._pick_policy, action)
         except Exception as exc:  # diagnostics must not end the chain

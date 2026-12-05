@@ -180,6 +180,8 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_hold_steps: int = 0
     # RB-Y1 finger actuator is a motor: the command is the squeeze force (N). Expert closes with 100. None = 100.
     pick_gripper_close_command: float | None = None
+    # Keep sending the last pick gripper command when the expert returns {} (phase changes); the noop is 0 N.
+    pick_persist_gripper: bool = True
     base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds
     base_obstacle_radius_m: float = 1.0  # from the base centre to the geom's box (x, y)
     base_obstacle_top_m: float = 0.45  # slabs reach from the floor to here (base box top 0.40 m)
