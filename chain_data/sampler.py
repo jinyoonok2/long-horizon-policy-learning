@@ -47,6 +47,9 @@ class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     pick_approach_tries: int = 10
     pick_approach_candidates: int = 4  # placements per object until one keeps the real base clear
     pick_approach_base_margin_m: float = 0.03  # clearance of the RB-Y1 base box from static geometry
+    # Pick-only n/o/q: every pregrasp IK failed for the two lowest targets (0.52 m remote on a coffee table,
+    # 0.62 m laptop) with the torso locked at 0 (a 0.57 m tennis racket planned but was never lifted).
+    pick_min_height_above_base_m: float = 0.65
     # The pick expert plans up to 32 pregrasps (4 batches of 8); v9 house 13 had 2 free grasps of 512
     # and both plans failed. MolmoSpaces' own check only requires one.
     pick_min_noncolliding_grasps: int = 16
@@ -255,6 +258,9 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         model, data = env.current_model, env.current_data
         obj = om.get_object_by_name(name)
         position = np.asarray(obj.position, dtype=float)
+        if position[2] - robot_position[2] < sampler_config.pick_min_height_above_base_m:
+            self.rejections["pick_too_low"] += 1
+            return None
         supporting_geom = get_supporting_geom(data, om.get_object_body_id(name))
         if supporting_geom is None or supporting_geom < 1:
             self.rejections["pick_no_support"] += 1
