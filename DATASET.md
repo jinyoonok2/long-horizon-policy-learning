@@ -40,7 +40,7 @@ labels, and for scoring.
 | Class | Content | Model input |
 | --- | --- | --- |
 | A. Task specification (user) | Language a person would naturally say: object category, colour, size, room name, furniture name | Yes |
-| B. Robot sensors (every step) | Head RGB-D, wrist RGB, camera calibration, joint positions/velocities/efforts, gripper opening, wheel odometry, IMU | Yes |
+| B. Robot sensors (every step) | Head RGB (MolmoBot's GoPro) and head depth (added depth camera), wrist RGB-D (D455), camera calibration, joint positions/velocities/efforts, gripper opening, wheel odometry, IMU | Yes |
 | C. Setup knowledge | Map the robot built during setup (walls, fixed furniture, doorways) and room names given by the user | Yes |
 | D. Own estimates | Pose in the setup map (with error), target image points, push/pull, paths, success judgements | Yes, when produced by the robot's own models |
 | E. Simulator truth | See list below | **No** (expert, labels, scoring only) |
@@ -71,6 +71,7 @@ coordinates, handle locations).
 | Odometry | Integrated base velocity with noise (same levels); base joint values are never read directly (they equal the global pose) |
 | Instructions | Templates that use only class A descriptors; room and furniture may be named. A no-location setting is reported separately |
 | Depth | Simulator depth, with noise at the same levels |
+| Head depth camera | MolmoBot's camera set has no head depth (head GoPro is RGB only, 139°). An extra D455-like camera (58° vertical field of view, RGB-D) is rendered from the head mount and recorded every step. MolmoBot's own inputs are unchanged; a camera has no physical body, so scenes and physics are unchanged (decided December 5, 2026) |
 
 ### Diagnostic levels
 

@@ -124,6 +124,10 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
    95% Wilson interval at 50% success is about ±10 points (±7 over all 200 runs),
    against about ±17 for the course's 31 houses.
 
+7. **Head depth:** record an added D455-like head depth camera (58° vertical field of
+   view) beside MolmoBot's head GoPro, as allowed by the information policy (class B).
+   MolmoBot's inputs stay unchanged.
+
 ## Next steps
 
 1. Look up the noise levels (decision 3); download Qwen3.5-9B again (decision 5).

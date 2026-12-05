@@ -1,0 +1,253 @@
+"""Chain sampler: a far start, a door next to the start room, a pick target in the room behind it.
+
+Built on LRL's ``NavToDoorOpeningTaskSampler`` (door choice, far robot start, map
+connectivity). A start is kept only if the robot stands in one of the door's two rooms; the
+other room is the pick room. The pick target follows MolmoSpaces' pick sampler rules
+(movable object with valid grasps, not blacklisted, mass limit, supported, non-colliding
+grasps from the approach pose). The approach pose is sampled like the pick sampler does
+(0-0.7 m, facing the object) but at the robot's floor height, so only objects 0.50-1.05 m
+above the base qualify: the range MolmoBot's pick data covers (base z = object z - 0.75 +
+U(-0.30, 0.25)).
+"""
+from collections import Counter
+import json
+import logging
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+from molmo_spaces.env.arena.arena_utils import modify_mjmodel_thor_articulated
+from molmo_spaces.env.object_manager import Context
+from molmo_spaces.tasks.pick_task_sampler import PickTaskSampler
+from molmo_spaces.tasks.task_sampler_errors import HouseInvalidForTask, RobotPlacementError
+from molmo_spaces.utils.grasp_sample import (
+    get_noncolliding_grasp_mask,
+    has_valid_grasp_file,
+    load_grasps_for_object,
+)
+from molmo_spaces.utils.mujoco_scene_utils import get_supporting_geom
+from molmo_spaces.utils.pose import pos_quat_to_pose_mat, pose_mat_to_7d
+
+from lrl_molmospaces_extensions.tasks.nav_to_door_opening_task_sampler import (
+    NavToDoorOpeningTaskSampler,
+    NavToDoorOpeningTaskSamplerConfig,
+)
+
+from chain_data.rooms import HouseRooms
+
+log = logging.getLogger(__name__)
+
+
+class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
+    pickup_types: list[str] = []  # any type, as RBY1 pick data generation
+    pick_mass_limit: float = 100.0
+    pick_height_range: tuple[float, float] = (0.50, 1.05)  # object z - base z
+    pick_approach_radius_range: tuple[float, float] = (0.0, 0.7)
+    pick_approach_tries: int = 10
+    max_pick_objects_per_start: int = 8
+    max_chain_start_attempts: int = 30
+    grasp_check_count: int = 512
+
+
+class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
+    def __init__(self, config) -> None:
+        super().__init__(config)
+        self.rooms: HouseRooms | None = None
+        self.pick_candidates: list[dict] = []
+        self.rejections: Counter[str] = Counter()
+        self.trial_index = 0
+
+    # ---- scene ---------------------------------------------------------------------------
+    def add_auxiliary_objects(self, spec) -> None:
+        super().add_auxiliary_objects(spec)
+        if self.config.policy_config is not None:
+            self.config.policy_config.policy_cls.add_auxiliary_objects(self.config, spec)
+
+    def has_valid_grasp_file(self, pickup_obj, asset_uid):
+        return has_valid_grasp_file(asset_uid)
+
+    def init_scene(self, env) -> None:
+        super().init_scene(env)
+        modify_mjmodel_thor_articulated(env.mj_model, env.mj_datas[0])  # as MolmoSpaces' pick sampler
+        self.rooms = HouseRooms(env.current_model_path, env.current_scene_metadata)
+        self.rejections = Counter()
+        # MolmoSpaces' pick candidate filter, applied to this house once.
+        try:
+            objects = PickTaskSampler._get_scene_objects(
+                self, env, mass_limit=self.config.task_sampler_config.pick_mass_limit)
+        except HouseInvalidForTask:
+            objects = []  # reported when the house is sampled
+        self.pick_candidates = []
+        for obj in objects:
+            position = np.asarray(obj.position, dtype=float)
+            room = self.rooms.room_at(position[:2])
+            if room is not None:
+                self.pick_candidates.append(dict(name=obj.name, room=room, z=float(position[2])))
+        log.info("[CHAIN] house %s: %d pick candidates in rooms, %d doors with two rooms",
+                 self.current_house_index, len(self.pick_candidates),
+                 sum(self.rooms.door_pair(d) is not None for d in self.rooms.door_rooms))
+
+    # ---- outcome records -----------------------------------------------------------------
+    def _house_dir(self) -> Path:
+        return Path(self.config.output_dir) / "chain_records" / f"house_{self.current_house_index}"
+
+    def _write_sampling_summary(self) -> None:
+        self._atomic_write_json(self._house_dir() / "sampling.json",
+                                dict(house_index=self.current_house_index, rejections=dict(self.rejections),
+                                     pick_candidates=len(self.pick_candidates)))
+
+    def report_rollout_result(self, task, success: bool, *, seed=None, termination_reason="completed",
+                              exception=None):
+        policy = getattr(task, "_registered_policy", None)
+        task_config = task.config.task_config
+        self.trial_index += 1
+        record = dict(
+            schema_version=1, house_index=self.current_house_index, trial=self.trial_index, seed=seed,
+            success=bool(success), termination_reason=termination_reason,
+            exception_type=type(exception).__name__ if exception is not None else None,
+            exception_message=str(exception) if exception is not None else None,
+            steps=int(task.num_steps_taken()) if hasattr(task, "num_steps_taken") else None,
+            door_body_name=task_config.door_body_name, door_rooms=self.rooms.door_pair(task_config.door_body_name),
+            start_room=task_config.start_room_type, pick_room=task_config.pick_room_type,
+            pickup_obj_name=task_config.pickup_obj_name, instruction=task.get_task_description(),
+            pickup_obj_height_above_base=task_config.pickup_obj_height_above_base,
+            robot_base_pose=task_config.robot_base_pose, pick_approach_pose=task_config.pick_approach_pose,
+            door_push=bool(task._is_pushing_door),
+            chain=policy.chain_record() if hasattr(policy, "chain_record") else None,
+            h5_saved=False, h5_path=None,
+        )
+        path = self._house_dir() / f"trial_{self.trial_index:03d}.json"
+        self._atomic_write_json(path, record)
+        return path
+
+    # ---- sampling ------------------------------------------------------------------------
+    def _pick_room_has_candidates(self, door_name: str) -> bool:
+        pair = self.rooms.door_pair(door_name)
+        rooms = {c["room"] for c in self.pick_candidates}
+        return pair is not None and (pair[0] in rooms or pair[1] in rooms)
+
+    def _sample_door_and_place_robot(self, env, door_body_names: list[str]):
+        doors = [d for d in door_body_names if self._pick_room_has_candidates(d)]
+        if not doors:
+            self.rejections["house_no_door_to_pick_room"] += 1
+            self._write_sampling_summary()
+            raise HouseInvalidForTask("no interior door next to a room with pickable objects")
+        task_config = self.config.task_config
+        for _ in range(self.config.task_sampler_config.max_chain_start_attempts):
+            try:
+                door = super()._sample_door_and_place_robot(env, list(doors))
+            except RobotPlacementError:
+                self.rejections["door_start_placement_failed"] += 1
+                continue
+            robot_position = env.current_robot.robot_view.base.pose[:3, 3].copy()
+            start_room = self.rooms.room_at(robot_position[:2])
+            pair = self.rooms.door_pair(door.name)
+            if start_room not in pair:
+                self.rejections["start_not_in_door_room"] += 1
+                continue
+            pick_room = pair[1] if start_room == pair[0] else pair[0]
+            target = self._choose_pick_target(env, pick_room, robot_position)
+            if target is None:
+                continue
+            for key, value in target.items():
+                setattr(task_config, key, value)
+            task_config.start_room_id = start_room
+            task_config.start_room_type = self.rooms.room_type(start_room)
+            task_config.pick_room_id = pick_room
+            task_config.pick_room_type = self.rooms.room_type(pick_room)
+            tracked = list(task_config.tracked_object_names or [])
+            task_config.tracked_object_names = tracked + [target["pickup_obj_name"]]
+            self.rejections["accepted"] += 1
+            self._write_sampling_summary()
+            log.info("[CHAIN] start in %s, door %s, pick %s in %s (%.2f m above base)", task_config.start_room_type,
+                     door.name, target["pickup_obj_name"], task_config.pick_room_type,
+                     target["pickup_obj_height_above_base"])
+            return door
+        self._write_sampling_summary()
+        raise RobotPlacementError("no feasible navigate-door-navigate-pick start")
+
+    def _choose_pick_target(self, env, pick_room: str, robot_position: np.ndarray) -> dict | None:
+        sampler_config = self.config.task_sampler_config
+        low, high = sampler_config.pick_height_range
+        candidates = [c for c in self.pick_candidates if c["room"] == pick_room]
+        if not candidates:
+            self.rejections["pick_room_no_candidates"] += 1
+            return None
+        candidates = [c for c in candidates if low <= c["z"] - robot_position[2] <= high]
+        if not candidates:
+            self.rejections["pick_room_no_object_in_height_range"] += 1
+            return None
+        order = np.random.permutation(len(candidates))[: sampler_config.max_pick_objects_per_start]
+        for index in order:
+            target = self._try_pick_object(env, candidates[index]["name"], pick_room, robot_position)
+            if target is not None:
+                return target
+        return None
+
+    def _try_pick_object(self, env, name: str, pick_room: str, robot_position: np.ndarray) -> dict | None:
+        sampler_config = self.config.task_sampler_config
+        om = env.object_managers[env.current_batch_index]
+        model, data = env.current_model, env.current_data
+        obj = om.get_object_by_name(name)
+        position = np.asarray(obj.position, dtype=float)
+        supporting_geom = get_supporting_geom(data, om.get_object_body_id(name))
+        if supporting_geom is None or supporting_geom < 1:
+            self.rejections["pick_no_support"] += 1
+            return None
+
+        robot_view = env.current_robot.robot_view
+        saved = (data.qpos.copy(), data.qvel.copy(), data.mocap_pos.copy(), data.mocap_quat.copy())
+        try:
+            placed = env.place_robot_near(
+                robot_view=robot_view, target=obj, max_tries=sampler_config.pick_approach_tries,
+                sampling_radius_range=sampler_config.pick_approach_radius_range,
+                robot_safety_radius=sampler_config.robot_safety_radius,
+                preserve_z=float(robot_position[2]), face_target=True,
+            )
+            if not placed:
+                self.rejections["pick_approach_placement_failed"] += 1
+                return None
+            pose = robot_view.base.pose.copy()
+            approach = [float(pose[0, 3]), float(pose[1, 3]), float(np.arctan2(pose[1, 0], pose[0, 0]))]
+            if self.rooms.room_at(approach[:2]) != pick_room:
+                self.rejections["pick_approach_outside_pick_room"] += 1
+                return None
+            if not self._positions_are_connected(pose[:3, 3], robot_position):
+                self.rejections["pick_approach_not_connected"] += 1
+                return None
+            mujoco.mj_forward(model, data)
+            asset_uid = self.get_asset_uid_from_object(env, name)
+            if asset_uid:
+                try:
+                    _, grasps = load_grasps_for_object(asset_uid, sampler_config.grasp_check_count)
+                    if len(grasps) > 0:
+                        world = pos_quat_to_pose_mat(obj.position, obj.quat) @ grasps
+                        if int(np.sum(get_noncolliding_grasp_mask(model, data, world, 64))) == 0:
+                            self.rejections["pick_no_noncolliding_grasp"] += 1
+                            return None
+                except KeyError:
+                    log.debug("grasp collision bodies missing; grasp check skipped for %s", name)
+                except ValueError:
+                    self.rejections["pick_no_grasps"] += 1
+                    return None
+        finally:
+            data.qpos[:], data.qvel[:] = saved[0], saved[1]
+            data.mocap_pos[:], data.mocap_quat[:] = saved[2], saved[3]
+            mujoco.mj_forward(model, data)
+
+        start_pose = pose_mat_to_7d(obj.pose)
+        goal_pose = start_pose.copy()
+        goal_pose[2] += 0.05  # as MolmoSpaces' pick sampler
+        bench_body = int(model.geom_bodyid[supporting_geom])
+        receptacle = model.body(int(model.body_rootid[bench_body])).name
+        context = om.get_context_objects(name, Context.BENCH, bench_geom_ids=[bench_body])
+        if name not in {o.name for o in context}:
+            context.append(om.get_object(name))
+        priority, filtered = PickTaskSampler._generate_referral_expressions(self, env, name, context)
+        self.config.task_config.referral_expressions["pickup_obj_name"] = om.sample_expression(filtered)
+        self.config.task_config.referral_expressions_priority["pickup_obj_name"] = priority
+        return dict(pickup_obj_name=name, pickup_obj_start_pose=start_pose.tolist(),
+                    pickup_obj_goal_pose=goal_pose.tolist(), receptacle_name=receptacle,
+                    pick_approach_pose=approach,
+                    pickup_obj_height_above_base=float(position[2] - robot_position[2]))
