@@ -5,7 +5,10 @@ no target grounding), adds the pick target, MolmoSpaces' RBY1 cuRobo pick expert
 head depth camera (decision 7). Robot, door expert, pick expert and MolmoBot's cameras are
 unchanged.
 """
+import os
 from pathlib import Path
+import re
+import tempfile
 
 from pydantic import Field
 
@@ -20,6 +23,46 @@ from lrl_molmospaces_extensions.configs.policy_configs import NavThenDoorOpening
 from chain_data.policy import ChainNavPolicy, ChainPolicy
 from chain_data.sampler import NavDoorPickTaskSampler, NavDoorPickTaskSamplerConfig
 from chain_data.task import NavDoorPickTask, NavDoorPickTaskConfig
+
+
+def fixed_base_urdf() -> str:
+    """cuRobo URDF of the RB-Y1 whose holonomic base joints can barely move (x, y +-5 mm, yaw +-0.01 rad).
+
+    MolmoSpaces' pick expert plans base x/y/yaw together with one arm (planning in the robot frame,
+    base at 0). In pilot v5 it planned the base ~5 cm closer to the object, but the base was already
+    touching furniture (RB-Y1 base corners reach 0.47 m from its centre; placement uses a 0.35 m
+    safety radius; cuRobo only sees the target, its support, objects on it and walls), so the base
+    never moved and every replan timed out. With this URDF the arm does the reaching. Same joint
+    list, so trajectories keep MolmoSpaces' layout. Written once under the baseline store's cache,
+    with a link to the original meshes.
+    """
+    from molmo_spaces.molmo_spaces_constants import ASSETS_DIR
+
+    source = Path(ASSETS_DIR) / "robots/rby1m/curobo_config/urdf/model_holobase.urdf"
+    text = source.read_text()
+    for joint, kind, limit in (("base_x", "prismatic", 0.005), ("base_y", "prismatic", 0.005),
+                               ("base_theta", "continuous", 0.01)):
+        pattern = re.compile(r'(<joint name="%s" type=")%s(">.*?<limit [^>]*?)lower="[^"]*" upper="[^"]*"' % (joint, kind),
+                             re.S)
+        text, count = pattern.subn(lambda m: m.group(1) + ("revolute" if kind == "continuous" else kind) + m.group(2)
+                                   + f'lower="{-limit}" upper="{limit}"', text, count=1)
+        if count != 1:
+            raise RuntimeError(f"{joint} not found in {source}")
+    root = Path(os.environ.get("PART_BASELINE_ROOT", tempfile.gettempdir())) / "cache" / "curobo_fixed_base"
+    root.mkdir(parents=True, exist_ok=True)
+    meshes = root / "meshes"
+    if not meshes.exists():
+        try:
+            meshes.symlink_to(source.parent / "meshes", target_is_directory=True)
+        except FileExistsError:  # another array task made it
+            pass
+    target = root / "model_holobase_fixed_base.urdf"
+    if not target.exists() or target.read_text() != text:
+        partial = root / f".{os.getpid()}.urdf"
+        partial.write_text(text)
+        partial.replace(target)
+    return str(target)
+
 
 # Added head depth camera: a D455-like RGB-D camera on MolmoBot's head mount (58 deg vertical
 # field of view, the same model as the wrist cameras), with its own small mounting noise.
@@ -76,6 +119,7 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
     output_dir: Path = Path("/tmp/nav_door_pick_unset")
     camera_config: RBY1HeadDepthCameraSystem = Field(default_factory=RBY1HeadDepthCameraSystem)
     policy_config: ChainPolicyConfig | None = None
+    pick_fixed_base: bool = True  # pick expert plans the arm only (see fixed_base_urdf)
     task_sampler_config: NavDoorPickTaskSamplerConfig = NavDoorPickTaskSamplerConfig(
         task_sampler_class=NavDoorPickTaskSampler, samples_per_house=2)
     task_config: NavDoorPickTaskConfig = NavDoorPickTaskConfig(task_cls=NavDoorPickTask)
@@ -85,6 +129,10 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
         door.nav_policy_config.policy_cls = ChainNavPolicy
         pick = RBY1PickDataGenConfig._init_policy_config(self)
         pick.server_urls = []  # local cuRobo on the job's GPU
+        if self.pick_fixed_base:
+            urdf = fixed_base_urdf()
+            pick.left_curobo_planner_config.urdf_path = urdf
+            pick.right_curobo_planner_config.urdf_path = urdf
         fields = {k: getattr(door, k) for k in type(door).model_fields if k != "policy_cls"}
         return ChainPolicyConfig(**fields, pick_policy_config=pick)
 
