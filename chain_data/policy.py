@@ -218,10 +218,12 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.stage_steps[key] = self.stage_steps.get(key, 0) + 1
 
     def _fail(self, stage: ChainStage, reason: str, **metadata):
+        # Stage and reason go to get_info and the chain record, not into the action: the environment
+        # converts every action value to float (a string here raised ValueError in pilot 7055439).
         log.warning("[CHAIN] failed in %s: %s", stage.value, reason)
         self.failure_stage, self.failure_reason = stage.value, reason
         self._enter(ChainStage.DONE)
-        return self._done_action(chain_success=False, chain_failure_stage=stage.value, **metadata)
+        return self._done_action(chain_success=False, **metadata)
 
     # ---- stages -------------------------------------------------------------------------
     def _after_door(self, door_action: dict[str, Any]):
@@ -264,6 +266,41 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self._stage_counter += 1
         return action
 
+    def _block_door_leaf(self) -> None:
+        """Mark the opened door leaf as non-navigable in the A* grid.
+
+        LRL's A* grid comes from the static scene (door leaves are not in it), so after opening the
+        door the second plan can run the base into the leaf (pilot 7055439, house 15: stuck for
+        260 steps against the leaf). The leaf is the segment from the hinge through the handle to
+        the far edge, widened by ``door_leaf_clearance_m`` (expert-only, simulator geometry).
+        """
+        policy_config = self.config.policy_config
+        planner = self.nav_policy.nav_planner
+        hinge = np.asarray(self.task.get_door_joint_position(), dtype=float).reshape(-1)[:3]
+        handle = np.asarray(self.task.get_door_handle_position(), dtype=float).reshape(-1)[:3]
+        direction = handle[:2] - hinge[:2]
+        length = float(np.linalg.norm(direction))
+        if length < 0.1:
+            log.warning("[CHAIN] door leaf not blocked: handle %.3f m from hinge", length)
+            return
+        end = hinge[:2] + direction / length * (length + policy_config.door_leaf_extra_m)
+        count = max(2, int(np.ceil(np.linalg.norm(end - hinge[:2]) / (planner.grid_spacing / 2))) + 1)
+        points = np.linspace(hinge[:2], end, count)
+        grid = planner.downscaled_grid.copy()
+        radius = int(np.ceil(policy_config.door_leaf_clearance_m / planner.grid_spacing))
+        rows, cols = np.ogrid[: grid.shape[0], : grid.shape[1]]
+        blocked = 0
+        for xy in points:
+            r, c = planner.discretize_location(np.array([xy[0], xy[1], hinge[2]]))
+            disk = (rows - r) ** 2 + (cols - c) ** 2 <= radius ** 2
+            blocked += int(np.count_nonzero(grid & disk))
+            grid[disk] = False
+        planner._downscaled_grid = grid
+        planner._dt = None  # distance transform and graph are rebuilt from the new grid
+        planner._graph = None
+        self.pick_result["door_leaf_cells_blocked"] = blocked
+        self.pick_result["door_leaf_width_m"] = round(length + policy_config.door_leaf_extra_m, 3)
+
     def _start_object_navigation(self) -> None:
         task_config = self.config.task_config
         approach = np.asarray(task_config.pick_approach_pose, dtype=float)
@@ -271,6 +308,12 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         target = PickNavTarget(name=task_config.pickup_obj_name, position=obj_position)
         self.task.nav_objs = [[target] for _ in self.task.env.mj_datas]
         self.nav_policy.reset()
+        if self.config.policy_config.block_door_leaf:
+            try:
+                self._block_door_leaf()
+            except Exception as exc:  # navigate without the leaf rather than lose the chain; recorded
+                log.exception("[CHAIN] could not block the door leaf")
+                self.pick_result["door_leaf_error"] = f"{type(exc).__name__}: {exc}"[:300]
         z = float(self.robot_view.base.pose[2, 3])
         yaw = approach[2]
         quat = np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
@@ -331,15 +374,19 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 self._pick_policy.reset()  # pick data generation resets the expert after creating it
                 check_phase_names(self._pick_policy.get_all_phases(), PICK_PHASES, "pick")
             action = self._pick_policy.get_action(observation)
-        except ValueError as exc:
-            if "Max planning reattempts reached" not in str(exc):
-                raise
-            return self._fail(ChainStage.PICK, "pick_planner_failed")
-        except RuntimeError as exc:  # torch.OutOfMemoryError is a RuntimeError
-            if "out of memory" not in str(exc):
-                raise
-            self.pick_result["gpu_free_gb_at_error"] = self._gpu_free_gb()
-            return self._fail(ChainStage.PICK, "gpu_out_of_memory")
+        except Exception as exc:  # the expert's own failures end the chain; the record keeps the message
+            message = str(exc)
+            self.pick_result["error_type"] = type(exc).__name__
+            self.pick_result["error_message"] = message[:300]
+            if "out of memory" in message:
+                self.pick_result["gpu_free_gb_at_error"] = self._gpu_free_gb()
+                return self._fail(ChainStage.PICK, "gpu_out_of_memory")
+            if "Max planning reattempts reached" in message:
+                return self._fail(ChainStage.PICK, "pick_planner_failed")
+            if "no planned trajectory" in message:
+                return self._fail(ChainStage.PICK, "pick_no_trajectory")
+            log.exception("[CHAIN] pick expert error")
+            return self._fail(ChainStage.PICK, "pick_expert_error")
         if action.get("done", False):
             lifted = bool(self.task.object_lifted())
             self.pick_result["lifted"] = lifted

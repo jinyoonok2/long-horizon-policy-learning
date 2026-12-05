@@ -9,6 +9,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 
@@ -19,10 +20,11 @@ WORKER = r'''#!/usr/bin/env bash
 set -euo pipefail
 ulimit -c 0
 source "$BASELINE_REPO/env.sh"
-export PYTHONPATH="$BASELINE_REPO:$BASELINE_REPO/LRL_project:$PYTHONPATH" PYTHONUNBUFFERED=1
+# chain_data comes from the copy made at submission (run_dir/code); submodules from the worktree.
+export PYTHONPATH="$PILOT_RUN/code:$BASELINE_REPO:$BASELINE_REPO/LRL_project:$PYTHONPATH" PYTHONUNBUFFERED=1
 export RBY1_CUROBO_SERVER_URLS=local MUJOCO_EGL_DEVICE_ID=0
 module load cuda/12.8.1 gcc/12.4.0
-cd "$BASELINE_REPO"
+cd "$PILOT_RUN/code"
 exec "$PART_PYTHON" -u -m chain_data.pilot run --plan "$PILOT_RUN/plan.json" --index "$SLURM_ARRAY_TASK_ID"
 '''
 
@@ -150,7 +152,12 @@ def plan(args):
         print(json.dumps(plan, indent=2))
         print(" ".join(command))
         return
+    if any("chain_data" in line for line in plan["git"]["dirty"]):
+        raise RuntimeError("commit chain_data before submitting: " + str(plan["git"]["dirty"]))
     (run_dir / "logs").mkdir(parents=True)
+    shutil.copytree(ROOT / "chain_data", run_dir / "code" / "chain_data",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    plan["code"] = str(run_dir / "code")
     (run_dir / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     (run_dir / "worker.sh").write_text(WORKER)
     (run_dir / "worker.sh").chmod(0o755)

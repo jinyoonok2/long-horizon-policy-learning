@@ -53,6 +53,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     approach_relaxed_rad: float = 0.2
     approach_max_steps: int = 60
     door_max_steps: int = 1000  # cap on door-opening steps (expert recovery loops)
+    block_door_leaf: bool = True  # opened leaf as A* obstacle for the second navigation
+    door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable
+    door_leaf_extra_m: float = 0.08  # handle to far edge of the leaf
 
     def model_post_init(self, __context) -> None:
         if self.policy_cls is None:
