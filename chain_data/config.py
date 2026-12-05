@@ -137,6 +137,7 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     approach_max_steps: int = 60
     approach_turn_first_rad: float = 0.2  # larger yaw error: rotate in place before translating
     pre_approach_offsets_m: tuple[float, ...] = (0.35, 0.25, 0.15)  # first free one is the A* goal
+    turn_clearance_m: float = 0.50  # static geometry clearance where the base turns (corner circle 0.47 m)
     door_max_steps: int = 1000  # cap on door-opening steps (expert recovery loops)
     waypoint_tolerance_base: float | None = 0.06  # x, y [m] and yaw [rad]; None = experts' 0.0275
     waypoint_tolerance_joint: float = 0.05  # torso and arm joints [rad]

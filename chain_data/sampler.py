@@ -215,7 +215,7 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         is within the margin of the base box; up to pick_approach_candidates placements are tried.
         """
         from chain_data.config import ChainPolicyConfig
-        from chain_data.policy import base_slab_cuboids, static_collision_geoms
+        from chain_data.policy import base_slab_cuboids, static_collision_geoms, turn_point_offset
 
         sampler_config = self.config.task_sampler_config
         model, data = env.current_model, env.current_data
@@ -237,9 +237,16 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
             _, stats = base_slab_cuboids(model, data, pose, self._static_geoms, policy_config.base_obstacle_radius_m,
                                          policy_config.base_obstacle_top_m, policy_config.base_obstacle_min_height_m,
                                          0, margin=sampler_config.pick_approach_base_margin_m)
-            if stats["dropped_overlap"] == 0:
-                return pose
-            self.rejections["pick_approach_base_overlap"] += 1
+            if stats["dropped_overlap"]:
+                self.rejections["pick_approach_base_overlap"] += 1
+                continue
+            approach = [float(pose[0, 3]), float(pose[1, 3]), float(np.arctan2(pose[1, 0], pose[0, 0]))]
+            offset, _ = turn_point_offset(model, data, self._static_geoms, approach, float(pose[2, 3]),
+                                          policy_config.pre_approach_offsets_m, policy_config)
+            if offset is None:
+                self.rejections["pick_approach_no_turn_room"] += 1
+                continue
+            return pose
         return None
 
     def _try_pick_object(self, env, name: str, pick_room: str, robot_position: np.ndarray) -> dict | None:

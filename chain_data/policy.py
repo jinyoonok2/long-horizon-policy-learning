@@ -58,6 +58,41 @@ def box_overlaps_base(pose7, dims, margin: float = 0.0) -> bool:
                 and np.all(points.min(0) < np.asarray(BASE_BOX_HI) + margin))
 
 
+def static_clearance(model, data, geoms, xy, z0, top, min_height, search: float = 1.0) -> float:
+    """Distance (x, y) from ``xy`` to the nearest static geometry at base height, capped at ``search``."""
+    from molmo_spaces.utils.mj_model_and_data_utils import geom_aabb
+
+    xy = np.asarray(xy, dtype=float)[:2]
+    near = geoms[np.linalg.norm(data.geom_xpos[geoms, :2] - xy, axis=1) <= search + model.geom_rbound[geoms]]
+    best = float(search)
+    for geom in near:
+        center, size = geom_aabb(model, data, [int(geom)])
+        lo, hi = center - size / 2, center + size / 2
+        if min(hi[2], z0 + top) - max(lo[2], z0) < 0.01 or hi[2] < z0 + min_height:
+            continue
+        best = min(best, float(np.linalg.norm(np.maximum(0.0, np.maximum(lo[:2] - xy, xy - hi[:2])))))
+    return best
+
+
+def turn_point_offset(model, data, geoms, approach, z0, offsets, policy_config) -> tuple[float | None, float]:
+    """First pre-approach offset whose point leaves room to turn the base in place, and its clearance.
+
+    The base turns in place at the pre-approach point; its corners sweep a 0.47 m circle. v11 house 1:
+    a 2 rad turn at a point 0.35 m behind an approach pose in a room corner drove the base 0.16 m into
+    two walls.
+    """
+    heading = np.array([np.cos(approach[2]), np.sin(approach[2])])
+    best = 0.0
+    for offset in offsets:
+        point = np.asarray(approach[:2], dtype=float) - offset * heading
+        clearance = static_clearance(model, data, geoms, point, z0, policy_config.base_obstacle_top_m,
+                                     policy_config.base_obstacle_min_height_m)
+        best = max(best, clearance)
+        if clearance >= policy_config.turn_clearance_m:
+            return float(offset), clearance
+    return None, best
+
+
 def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_count, in_robot_frame=True,
                       margin: float = 0.0):
     """Static geometry next to the robot as cuRobo cuboids from the floor to ``top`` above the base.
@@ -783,11 +818,20 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         goal = approach[:2]
         self.pick_result["pre_approach_offset_m"] = 0.0
         heading = np.array([np.cos(yaw), np.sin(yaw)])
-        for offset in self.config.policy_config.pre_approach_offsets_m:
+        policy_config = self.config.policy_config
+        model, data = self.task.env.current_model, self.task.env.current_data
+        if getattr(self, "_static_geoms_model", None) is not model:
+            self._static_geoms, self._static_geoms_model = static_collision_geoms(model), model
+        for offset in policy_config.pre_approach_offsets_m:
             candidate = approach[:2] - offset * heading
-            if self._grid_free(candidate, z):
+            if not self._grid_free(candidate, z):
+                continue
+            clearance = static_clearance(model, data, self._static_geoms, candidate, z,
+                                         policy_config.base_obstacle_top_m, policy_config.base_obstacle_min_height_m)
+            if clearance >= policy_config.turn_clearance_m:
                 goal = candidate
                 self.pick_result["pre_approach_offset_m"] = float(offset)
+                self.pick_result["pre_approach_clearance_m"] = round(clearance, 3)
                 break
         return goal
 
