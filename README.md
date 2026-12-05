@@ -1,27 +1,35 @@
 # Part-aware policy learning
 
-Current task: RB-Y1 navigation → door opening with a learned skill supervisor
-and replaceable navigation/opening executors.
+RB-Y1 long-horizon household tasks (navigate, open, pick and their chains) in
+MolmoSpaces houses, with a learned supervisor over replaceable skill executors.
+Two versions share this repository and the project store:
+
+| Version | Scope | Code | Data | Status |
+| --- | --- | --- | --- | --- |
+| **Baseline** (this branch) | Multitask long-horizon chains; models use only realistic information; baseline for Yan's paper | Branch `baseline`, checkout `workspaces/baseline` | `baseline/` space in the project store | Design stage |
+| **Course** (CS 6501) | Navigate → open door (→ traverse → pick), Qwen3.5-4B supervisor, oracle-assisted | Tag `course-final` on branch `long-horizon-framework`, checkout `workspaces/active` | Store `datasets/`, `artifacts/`, `models/` (read-only now) | Completed December 4, 2026 |
 
 Start here:
 
-- [PROJECT_PLAN.md](PROJECT_PLAN.md): architecture, verified findings, active runs,
-  priorities, environment and code map.
-- [DATASET.md](DATASET.md): source data, local inventory, LRL provenance, labels,
-  preparation and future downloads.
+- [PROJECT_PLAN.md](PROJECT_PLAN.md): Part 1 baseline goal, data plan, planned
+  system, evaluation and open decisions; Part 2 course summary and pointers.
+- [DATASET.md](DATASET.md): Part 1 information policy (what is realistic, what is
+  privileged) and planned data; Part 2 course data guide.
+- [AGENTS.md](AGENTS.md): working rules for both versions.
 
 ```bash
+# baseline version
+cd /u/xna8aw/workspace/part-aware-policy-learning-baseline
+source env.sh          # exports PART_BASELINE_ROOT
+
+# course version (unchanged)
 cd /u/xna8aw/workspace/part-aware-policy-learning
 source env.sh
-"$PART_PYTHON" -m navigation_opening inspect
 ```
 
-The workspace is a link to
-`/bigtemp/xna8aw/part-aware-policy-learning/workspaces/active`.
-Large data, models and caches stay in that project store. Live status and
-provenance are in [artifacts/catalog.json](artifacts/catalog.json) and the
-run-specific JSON files linked from the plan. Scripted demos are not model results.
-
-`MolmoBot/` and `molmospaces/` are pinned dependencies. Frozen run snapshots and
-model/source documentation under linked storage are reproducibility records,
-not additional active project plans. Keep work separate from LRL and Part2Action.
+Both workspace paths are links into `/bigtemp/xna8aw/part-aware-policy-learning/workspaces/`.
+Large data, models, environments and caches stay in that project store and are
+shared by both versions. `MolmoBot/` and `molmospaces/` are pinned dependencies
+(forks, branch `rby1-compatible`). Frozen run snapshots and model/source
+documentation under linked storage are reproducibility records, not additional
+plans. Keep work separate from LRL and Part2Action.

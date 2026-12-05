@@ -3,6 +3,8 @@
 export PART_POLICY_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 export PART_POLICY_STORE=/bigtemp/xna8aw/part-aware-policy-learning
 export PART_ARTIFACTS_ROOT="$PART_POLICY_STORE/artifacts"
+# Baseline version: all new data, models and evaluations go here (course-version data is read-only input).
+export PART_BASELINE_ROOT="$PART_POLICY_STORE/baseline"
 export PART_PYTHON="$PART_POLICY_STORE/envs/mlspaces/bin/python"
 export PYTHONPATH="$PART_POLICY_ROOT:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1

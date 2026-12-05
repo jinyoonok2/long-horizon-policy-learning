@@ -1,145 +1,160 @@
 # Project plan
 
-Updated December 4, 2026 (America/New_York). This is the current project plan
-for **part-aware-policy-learning** (CS 6501 course project, "Failure-Aware VLM
-Supervision for Mobile Door Opening with MolmoBot"). Data definitions and
-preparation live in [DATASET.md](DATASET.md). The previous (November 24) version
-is kept at `maintenance/cleanup_20261204_01/PROJECT_PLAN_before_20261204.txt`.
+Updated December 5, 2026 (America/New_York), branch `baseline`. This repository
+holds two versions of the project:
 
-## Goal and scope
+- **Part 1, baseline version (active):** a more complete long-horizon system to be
+  used as a baseline in Yan's paper. Design stage; nothing is built yet.
+- **Part 2, course version (completed):** the CS 6501 project, frozen at tag
+  `course-final`. Summary and pointers at the end of this file.
 
-An RB-Y1 robot navigates to a door, opens it, drives through, and picks up an
-object in the next room. A fine-tuned Qwen3.5-4B supervisor chooses the skill
-and decides when the task is finished or should stop; replaceable executors
-produce the robot actions. The supervisor never outputs motor commands.
+Data definitions, including the information policy, live in [DATASET.md](DATASET.md).
 
-Course deliverables are listed in [doc/final_deliverables.md](doc/final_deliverables.md).
-The demo video and the presentation are done. The 7-9 page CoRL report is due
-**December 7, 2026**. All experiments are finished; no jobs or pods are running.
+---
 
-## Final system (`long_horizon/`)
+# Part 1. Baseline version (active)
 
-| Component | Implementation | Notes |
+## Goal
+
+An RB-Y1 robot carries out multitask long-horizon household tasks in MolmoSpaces
+houses, for example navigate → open a door → navigate → pick, using **only
+information a real home robot would have**. The system must be reproducible by
+others, because it will serve as a baseline in another paper.
+
+## What changes from the course version
+
+| Topic | Course version | Baseline version |
 | --- | --- | --- |
-| Supervisor | Qwen3.5-4B + LoRA | Door task: v1 (`qwen4b_long_horizon_01`, teacher episodes) and v2 (`qwen4b_long_horizon_02`, adds DAgger corrections). Chain task: `qwen4b_chain_01`. Sees head/wrist RGB history, non-base joints and command history; no simulator success flags. |
-| Navigate | Native A* or pretrained NavDP | NavDP is the public pretrained model (`models/navigation/navdp`), point-goal driven. The fine-tuned NavDP runs were not used in the final system. |
-| Align | Learned handle locator (`long_horizon/alignment/`) | ResNet-18 on head RGB + depth; predicts the handle position and visibility; the robot then faces the handle from 1.2-1.5 m. Robot pose still comes from the simulator. |
-| Open | Pretrained MolmoBot RB-Y1 multitask | Weights not trained here. |
-| Recover | Scripted | Release, back off, arms home. The supervisor only decides when. |
-| Traverse | A* grid route through the doorway (`long_horizon/chain/`) | Chain task only. |
-| Pick | Pretrained MolmoBot RB-Y1 multitask (pick mode) | Chain task only. |
+| Information at inference | Simulator map and exact robot pose, approach poses computed from the simulator, handle points from simulator masks, push/pull from door geometry | Only realistic information (DATASET.md, Part 1). Simulator truth is used for expert demonstrations, labels and scoring only |
+| Data | Several sources stitched together (LRL601, PAP replays, MolmoBot demos, our runtime recordings, self-made chain targets) | One source (MolmoSpaces data-generation pipeline), one format, long-horizon chains generated in one continuous simulation |
+| Tasks | Door task; one door → traverse → pick chain | Several chain templates (below) |
+| Supervisor | Qwen3.5-4B LoRA choosing one of a few commands every five actions | Larger VLM with structured outputs (plan, subtask status, failure reason, next skill and its target) |
+| Final approach | ResNet-18 regression plus simulator pose | Learned visual approach policy, merged into navigation |
+| Navigation | A* on the simulator map, or NavDP with simulator goals | Setup map with noisy localization, perceived goals, NavDP as local policy |
+| Opening / picking | Pretrained MolmoBot | Pretrained MolmoBot, unchanged; its handle point and push/pull now come from our own perception |
 
-Open, finish, recover and stop need two consecutive votes. Every evaluation runs
-each case twice: a normal start and a parking-error start (navigation ends with an
-induced pose error, so the first opening attempt is likely to fail).
+## Information policy (summary)
 
-## Results (December 4)
+A model input is **realistic** if a real home robot could hear it from the user,
+measure it with its own sensors, or have built it itself during setup:
+language instruction, RGB-D and wrist cameras, joints, gripper, wheel odometry,
+IMU, a setup map with room names, and the robot's own estimates (noisy pose,
+target points, push/pull, success). Everything only the simulator knows is
+**privileged**. Realistic information is the model input in both training and
+inference; privileged information is used only by the data-generating expert,
+as training labels, and for scoring. Full definition: DATASET.md, Part 1.
 
-All numbers below are recounted from the run records by
-`artifacts/report_20261204/results/collect.py`. CSV tables, `results.json`,
-charts, simulator figures and draft captions are in `artifacts/report_20261204/`
-(index: `figures.json`). Intervals are Wilson 95%; paired tests are exact McNemar.
+## Data plan
 
-**Door task, A* navigation** (31 development houses, successes per 31 runs):
+- **Single source:** the MolmoSpaces data-generation pipeline
+  (`molmospaces/molmo_spaces/data_generation`), the same pipeline that produced
+  MolmoBot-Data. It has RB-Y1 experts for door opening (cuRobo), general opening,
+  pick, pick-and-place, and A* navigation to objects. Manipulation stages then start
+  under the same conditions as MolmoBot's training data.
+- **Native chain generation (to build):** the pipeline has no sequential task
+  (`MultiTask` means "any one subtask succeeds"). Needed: a sequential task with
+  per-step stage labels and per-stage success, a chain sampler that picks feasible
+  chains and approach poses with the existing samplers' rules, and a chain expert
+  that hands over between the existing experts in one simulation. Episodes are
+  produced by the existing house-parallel runner.
+- **Chain templates:** navigate → pick; navigate → open door → navigate → pick
+  (main); navigate → open drawer/cabinet → pick; navigate → pick → navigate →
+  place; chains through two doors.
+- **Data types (same source, same format):** (1) expert chain demonstrations,
+  the bulk, thousands or more; (2) perturbed chains with expert recovery
+  (parking errors, slips); (3) on-policy corrections (DAgger) from the learned system.
+- **Format:** one episode format for all types, fixed after the generator smoke
+  test. Every episode stores model inputs and privileged truth in separate files.
+- **Storage:** `$PART_BASELINE_ROOT` (`baseline/` in the project store).
 
-| Supervisor | Normal | Parking error |
+## Planned system
+
+| Component | Inputs (training and inference) | Trained from |
 | --- | --- | --- |
-| Fixed schedule | 25 (6 false finishes) | 9 (22 false finishes) |
-| Qwen3.5-4B zero-shot | 0 | 0 |
-| Qwen v1 | 12 | 3 |
-| Qwen v2 | 22 | 14 (7 after recovery) |
+| Onboard state | Odometry, IMU, setup map, depth | Not learned: noisy localization in the setup map, local obstacle map from depth |
+| Supervisor (larger VLM) | Instruction, head/wrist image history, joints, own decision history, map view | Stage, subtask success/failure and failure-reason labels from privileged truth |
+| Pointing (may be part of the supervisor) | Head image, target description | Target points projected from privileged object/handle positions |
+| Navigation + approach | RGB-D, noisy pose, setup map, perceived target | Distillation of the privileged expert (A* and approach poses), then DAgger |
+| Open / pick | MolmoBot's native inputs; handle point and push/pull from our pointing/supervisor | Not trained (pretrained MolmoBot) |
+| Recover | Depth-based free space | Scripted |
 
-Qwen v2 beats v1 (p = 0.021 normal, p = 0.001 parking error); it is not
-significantly different from the schedule (p = 0.51, p = 0.23) but cuts false
-finishes after parking errors from 22 to 2.
+## Evaluation
 
-**Door task, NavDP navigation.** With an oracle approach pose: schedule 18 / 11,
-Qwen v2 15 / 12 (normal / parking error, of 31). Without any final alignment:
-schedule 7 / 6, Qwen v2 4 / 2.
+Held-out houses not used for training (split to be fixed with the data). Report
+full-chain success, per-stage success, false finish, missed finish and correct
+final report. Main setting **R** uses only realistic information. Diagnostic
+levels add privileged information one step at a time: **O1** exact pose; **O2**
+O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
+**O3** O2 + exact approach poses (close to the course version).
 
-**Final alignment** (schedule supervisor, NavDP, 50 houses = development 31 +
-calibration 19, normal + parking error = 100 runs each): none 16, oracle approach
-pose 43, oracle handle facing 56, learned locator 51. Learned vs oracle handle:
-discordant 10 / 15, p = 0.42. Learned vs none: 39 / 4, p = 3e-8. Locator on
-development frames: visibility accuracy 0.93, median position error 6 cm
-(90th percentile 18 cm).
+## Open decisions
 
-**Chain task** (navigate → open → traverse → pick; 11 cases; schedule and Qwen
-two seeds each, privileged teacher one seed; normal + parking error):
+1. Setup map: built from the simulator's static structure, or by the robot's own
+   exploration run.
+2. Map semantics: room names only, or also furniture names.
+3. Noise levels for localization, odometry and depth.
+4. Whether the instruction may give a coarse location ("on the kitchen counter").
+5. Supervisor model size and GPU budget (9B fits school GPUs; 20B-class needs RunPod).
+6. First chain template and target number of episodes.
 
-| Arm | Runs | Door opened | At pick pose | Picked | Full success | False finish | Correct final report |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Teacher (privileged) | 22 | 21 | 17 | 1 | 1 | 0 | 17 |
-| Fixed schedule | 44 | 35 | 30 | 1 | 1 | 29 | 1 |
-| Qwen chain LoRA | 44 | 41 | 29 | 2 | 0 | 0 | 28 |
+## Next steps
 
-The chain supervisor reached calibration macro F1 0.93 (base model 0.15). On 76
-replayed pick segments (42 with the object lifted) it never claimed a false
-finish but confirmed only 1 of 42 real lifts; it prefers to stop.
+1. Fix the open decisions above and record them in DATASET.md.
+2. Smoke-test the existing single-skill generators (door, pick, navigation) on a GPU:
+   runtime, success rate, output format.
+3. Build the chain task, sampler and expert; pilot one template on about 20 houses.
+4. Onboard state estimation and a test that model code reads only model inputs.
+5. Generate at scale, train components, evaluate R and O1-O3.
 
-**Pick is the bottleneck, and the cause is not found.** Pick-only success with
-the same policy and budget: released training starts 17/30, official benchmark
-(held-out houses) 15/40, chain targets v3 2/36, v6 6/40, v7 (data-generation
-target rules) 7/36. Swapping start poses and cameras between benchmark and chain
-cases gave 15/40 and 9/40, so neither the target rule nor the robot start explains
-the gap. Single episodes flip with small start changes (16 of 40). Untested
-hypotheses: the data generator's planner-success filter, and scene/object
-differences.
+---
 
-## Earlier findings (November, historical)
+# Part 2. Course version (completed)
 
-| Experiment | Result | Interpretation |
-| --- | --- | --- |
-| Retired PAP pose correction | On 189 matched pairs, opening/retained-grasp opening changed from 153/189 and 52/189 to 146/189 and 31/189. In a separate 179-case expert-pose comparison, retained-grasp opening was 55/179 baseline versus 41/179 with recorded expert poses. | Neither predicted nor supplied expert poses fixed execution. Pose guidance was retired. |
-| PAP navigation + recorded opening replay | 270 successes from 400 attempts; 30-frame contact criterion passed in 251/270 originals but 135/270 replays. | Re-execution degraded contact continuity; motivated live MolmoBot instead of replay. |
-| Qwen v1 (9B, hierarchy v1) offline phase recognition | Accuracy 85/141 → 105/141; opening recall 60/64 → 36/64. | Offline recognition is not task success. |
+CS 6501 project "Failure-Aware VLM Supervision for Mobile Door Opening with
+MolmoBot". Frozen at tag `course-final` (commit `fb1f5d0`, branch
+`long-horizon-framework`), checked out in `workspaces/active`
+(= `/u/xna8aw/workspace/part-aware-policy-learning`). The full course plan is
+`git show course-final:PROJECT_PLAN.md`. Report material (numbers, charts,
+simulator figures) is in `artifacts/report_20261204/`; the report itself is written
+outside the repository in `/u/xna8aw/workspace/pap-final-report` (due December 7).
 
-Evidence: [v1 rollout summary](artifacts/recordings/navigation_opening/phase_rollouts_20261122_03/summary.json),
-[original contact audit](artifacts/diagnostics/navigation_opening/grasp_audit_original270_20261122_01/summary.json),
-[replay contact audit](artifacts/diagnostics/navigation_opening/grasp_audit_success270_20261122_01/summary.json),
-[artifact catalog](artifacts/catalog.json).
+The course system was **oracle-assisted**: A* used the simulator map and pose, the
+final approach used simulator poses, and MolmoBot's handle point came from a
+simulator mask. Main results (recounted by `artifacts/report_20261204/results/collect.py`):
 
-## Next work
+| Experiment | Result |
+| --- | --- |
+| Door task, A* (31 houses, normal / parking error) | Schedule 25 / 9 (22 false finishes after parking errors); Qwen v1 12 / 3; Qwen v2 22 / 14 |
+| Final alignment, NavDP (100 runs each) | None 16, oracle approach pose 43, oracle handle 56, learned locator 51 |
+| Door → traverse → pick chain (44 runs per arm) | Qwen: 0 false finishes, 28 correct final reports, 2 picks; schedule: 29 false finishes |
+| Pick-only success | Official benchmark 15/40; chain targets 6/40; target rule and start pose do not explain the gap |
 
-1. Write the CoRL report from `artifacts/report_20261204/` (due December 7).
-2. Limitations to state: the locator uses the simulator robot pose; NavDP is not
-   fine-tuned; pick success on chain targets stays low and unexplained; the chain
-   supervisor rarely confirms a real pick.
-3. Storage cleanup of December 4 is done: about 226 GB of unused data removed
-   (`maintenance/cleanup_20261204_01` and `_02`; each has `receipt.json` and a
-   deleted-item list). Removed: the v3 data and DAgger round 2 episodes, raw
-   MolmoBot door/pick-and-place downloads, Qwen3.5-9B, legacy v2/v1 images and
-   rollouts, intermediate Qwen/NavDP checkpoints, smoke/aborted runs and media of
-   the unreported no-handoff arms. The report numbers were recounted afterwards
-   and did not change.
+Course-version data, models and evaluations in the project store are read-only
+input for the baseline. The storage cleanup of December 4 is recorded in
+`maintenance/cleanup_20261204_01` and `_02`.
 
-## Code, environment and working rules
+---
+
+# Code, environment and working rules
 
 | Location | Purpose |
 | --- | --- |
-| `long_horizon/` | Final framework: runtime, skills, supervisor, dataset, evaluation, Slurm. |
-| `long_horizon/chain/` | Chain task cases (`cases.py`), pick segments, traverse. |
-| `long_horizon/alignment/` | Handle-locator data, training and the align skill. |
-| `tools/demo_video/` | Scene export and third-person replays of recorded states (video and report figures). |
-| `navigation_opening/` | Older v1/v2 hierarchy, NavDP training and sequence code. `long_horizon` still imports `navigation_opening.sequences`. |
-| `legacy/` | Symlinked view of older code, data and artifacts. |
-| `data/`, `artifacts/`, `maintenance/` | Links into the project store; JSON receipts and run evidence. |
+| `workspaces/baseline` (this checkout) | Branch `baseline`; linked as `/u/xna8aw/workspace/part-aware-policy-learning-baseline` |
+| `workspaces/active` | Course version, branch `long-horizon-framework` |
+| `baseline/` (link) | Baseline data space in the project store (`space.json`) |
+| `long_horizon/` | Course framework: runtime, skills, supervisor, dataset, evaluation, Slurm, `chain/`, `alignment/` |
+| `tools/demo_video/` | Scene export and third-person replays of recorded states |
+| `navigation_opening/` | Older v1/v2 hierarchy and NavDP training; `long_horizon` imports `navigation_opening.sequences` |
+| `MolmoBot/`, `molmospaces/` | Pinned dependencies (forks, branch `rby1-compatible`) |
+| `data/`, `artifacts/`, `maintenance/`, `runs/` | Links into the project store |
 
 ```bash
-cd /u/xna8aw/workspace/part-aware-policy-learning
-source env.sh
-"$PART_PYTHON" artifacts/report_20261204/results/collect.py   # recount every report number
-"$PART_PYTHON" artifacts/report_20261204/charts/make_charts.py
+cd /u/xna8aw/workspace/part-aware-policy-learning-baseline
+source env.sh          # also exports PART_BASELINE_ROOT
 ```
 
 Rendering on CPU nodes uses `MUJOCO_GL=egl PYOPENGL_PLATFORM=egl` with the Mesa
-EGL vendor file. Keep separate environments under
-`/bigtemp/xna8aw/part-aware-policy-learning/envs/` (`mlspaces`, `planner-vlm-20261121`,
-`navdp-20261124`).
-
-The original workspace path is a symlink to the store's `workspaces/active/`.
-Source `env.sh` so caches and outputs stay off the home quota. Do not modify
-shared LRL data, other projects, live checkpoints or frozen `source/` snapshots.
-The latter may contain Markdown required by recorded source hashes; they are
-historical evidence, not additional project plans. Current documentation belongs
-in this file and `DATASET.md`; per-run evidence belongs in JSON/JSONL/CSV.
+EGL vendor file. Environments live under
+`/bigtemp/xna8aw/part-aware-policy-learning/envs/` and are shared by both versions.
+Source `env.sh` so caches and outputs stay off the home quota. Do not modify shared
+LRL data, other projects, live checkpoints or frozen `source/` snapshots.

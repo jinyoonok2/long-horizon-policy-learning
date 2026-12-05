@@ -38,3 +38,6 @@ wandb/
 
 # Local maintenance receipts and runtime audits
 /maintenance
+
+# Baseline data space (link into the project store)
+/baseline

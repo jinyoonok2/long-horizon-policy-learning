@@ -1,8 +1,110 @@
 # Dataset guide
 
-Updated November 24, 2026. Read [PROJECT_PLAN.md](PROJECT_PLAN.md) for the active
-architecture and experiments. Paths beginning `data/` or `artifacts/` below are
-workspace links into `/bigtemp/xna8aw/part-aware-policy-learning`.
+Updated December 5, 2026 (America/New_York), branch `baseline`.
+
+- **Part 1, baseline data (active):** the information policy and the planned data
+  of the baseline version. Nothing has been generated yet.
+- **Part 2, course-version data (frozen):** the data guide of the CS 6501 version,
+  unchanged except for the December 4 cleanup note. This data is read-only input.
+
+Paths beginning `data/` or `artifacts/` are workspace links into
+`/bigtemp/xna8aw/part-aware-policy-learning`; `baseline/` links the baseline data
+space. Read [PROJECT_PLAN.md](PROJECT_PLAN.md) for the plan.
+
+---
+
+# Part 1. Baseline data (active)
+
+## Data space
+
+All baseline data, models, recordings and evaluations go to `$PART_BASELINE_ROOT`
+= `/bigtemp/xna8aw/part-aware-policy-learning/baseline/`: `datasets/` (episodes),
+`prepared/` (training rows), `models/`, `recordings/` (plans, scripts, logs) and
+`evaluations/`. Its `space.json` states the rules. Course-version data (Part 2) is
+never rebuilt or overwritten.
+
+## Information policy (draft v1, December 5, 2026)
+
+**Rule.** Information is *realistic* if a real home robot could (1) hear it from
+the user, (2) measure it with its own sensors, or (3) have built it itself during
+setup, or if the robot's own models estimate it from those. Everything only the
+simulator knows is *privileged*.
+
+**Use.** Realistic information is the model input in both training and inference,
+with the same noise in both. Privileged information is never a model input, not
+even in training; it is used only by the data-generating expert, as training
+labels, and for scoring.
+
+### Information classes
+
+| Class | Content | Model input |
+| --- | --- | --- |
+| A. Task specification (user) | Language a person would naturally say: object category, colour, size, room name, furniture name | Yes |
+| B. Robot sensors (every step) | Head RGB-D, wrist RGB, camera calibration, joint positions/velocities/efforts, gripper opening, wheel odometry, IMU | Yes |
+| C. Setup knowledge | Map the robot built during setup (walls, fixed furniture, doorways) and room names given by the user | Yes |
+| D. Own estimates | Pose in the setup map (with error), target image points, push/pull, paths, success judgements | Yes, when produced by the robot's own models |
+| E. Simulator truth | See list below | **No** (expert, labels, scoring only) |
+
+Class E includes: exact poses of objects, handles, doors and the robot; door joint
+angles and open state; door geometry such as push/pull and hinge side;
+segmentation masks and points sampled from them; maps that contain movable
+objects; computed approach and grasp poses; contact flags, rewards and success
+signals; stage labels; collision checks against true geometry. Instructions must
+not contain facts a person would not normally say (push/pull, distances,
+coordinates, handle locations).
+
+### Per skill
+
+| Skill | Provided (realistic) | Produced by the robot | Not allowed |
+| --- | --- | --- | --- |
+| Navigation | Language goal, setup map with room names, noisy pose, RGB-D, odometry | Goal region, path, final approach pose (from the perceived target and depth) | Exact goal or approach poses, door open state, positions of movable objects |
+| Open (door, drawer, cabinet) | Target in language, doorway location from the setup map, RGB-D, joints, first-frame conditioning image from its own camera | MolmoBot's handle point (pointing model), push/pull (vision or trial), opened/passable judgement (vision, depth) | Mask points, push/pull from geometry, door joint angle |
+| Pick | Object description in language, RGB-D, joints, gripper state (MolmoBot's pick input is language only) | Start pose in front of the object, pick success (wrist view, gripper not fully closed) | Placing the robot from the object pose, success from simulator height or contacts |
+| Chains | One instruction for the whole task, the inputs above, the robot's own memory | Subtask plan, transitions, failure detection, recovery, final completion | Stage labels, per-stage success signals, subtask order chosen by the simulator |
+
+### Producing realistic information in simulation
+
+| Realistic information | Implementation |
+| --- | --- |
+| Setup map | Static structure only (walls, fixed furniture, doorways), movable objects removed, door state unknown; optionally a map built by the robot's own exploration run |
+| Localization | Simulator pose plus drift and noise of SLAM size |
+| Odometry | Integrated base velocity with noise; base joint values are never read directly (they equal the global pose) |
+| Instructions | Templates that use only class A descriptors |
+| Depth | Simulator depth, with optional noise |
+
+### Diagnostic levels
+
+Main setting **R** follows this policy. **O1** adds the exact pose; **O2** adds
+simulator target points and push/pull (MolmoBot benchmark conditions); **O3** adds
+exact approach poses (close to the course version). Diagnostic levels are reported
+separately and never mixed into training inputs of the R models.
+
+### Open boundary items
+
+1. Setup map from the simulator's static structure, or from the robot's own exploration.
+2. Room names only, or also furniture names in the map.
+3. Noise sizes for localization, odometry and depth.
+4. Whether instructions may give a coarse location ("on the kitchen counter").
+
+## Planned data
+
+- **Source:** the MolmoSpaces data-generation pipeline only (see PROJECT_PLAN.md,
+  Part 1). Earlier sources (LRL601, PAP success270 replays, imported MolmoBot demos,
+  self-made chain targets) are not used.
+- **Types:** (1) expert chain demonstrations; (2) perturbed chains with expert
+  recovery; (3) on-policy corrections (DAgger). All share one format.
+- **Recording rule:** each episode stores classes A–D (model inputs) and class E
+  (privileged truth) in separate files; model code may read only the input files,
+  enforced by a test.
+- **Splits:** by house, fixed before any model result; evaluation houses are not used
+  for training.
+
+---
+
+# Part 2. Course-version data (frozen)
+
+Course data guide, updated November 24, 2026 (cleanup note December 4). It
+describes the data of tag `course-final`; for the baseline it is read-only input.
 
 ## What each name means
 
