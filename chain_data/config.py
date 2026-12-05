@@ -172,7 +172,11 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
     camera_config: RBY1HeadDepthCameraSystem = Field(default_factory=RBY1HeadDepthCameraSystem)
     policy_config: ChainPolicyConfig | None = None
     pick_fixed_base: bool = False  # True: pick expert plans the arm only (v6: then no plan reached the objects)
-    full_base_spheres: bool = True  # door and pick planners use base_spheres_yml()
+    # Planners using base_spheres_yml(). Door: off. Its expert keeps the base out of a base-height
+    # cylinder over 75% of the leaf's swing radius, tuned with the stock spheres; with the real base
+    # (6 cm larger) door planning failed in 7 of 10 pilot v9 chains (v7: 2 of 25), at pre-grasp.
+    full_base_spheres_door: bool = False
+    full_base_spheres_pick: bool = True
     task_sampler_config: NavDoorPickTaskSamplerConfig = NavDoorPickTaskSamplerConfig(
         task_sampler_class=NavDoorPickTaskSampler, samples_per_house=2)
     task_config: NavDoorPickTaskConfig = NavDoorPickTaskConfig(task_cls=NavDoorPickTask)
@@ -186,12 +190,14 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
             urdf = fixed_base_urdf()
             pick.left_curobo_planner_config.urdf_path = urdf
             pick.right_curobo_planner_config.urdf_path = urdf
-        if self.full_base_spheres:
-            spheres = base_spheres_yml()
-            for planner in (pick.left_curobo_planner_config, pick.right_curobo_planner_config,
-                            door.opening_policy_config.left_curobo_planner_config,
-                            door.opening_policy_config.right_curobo_planner_config):
-                planner.collision_spheres_path = spheres
+        planners = []
+        if self.full_base_spheres_pick:
+            planners += [pick.left_curobo_planner_config, pick.right_curobo_planner_config]
+        if self.full_base_spheres_door:
+            planners += [door.opening_policy_config.left_curobo_planner_config,
+                         door.opening_policy_config.right_curobo_planner_config]
+        for planner in planners:
+            planner.collision_spheres_path = base_spheres_yml()
         fields = {k: getattr(door, k) for k in type(door).model_fields if k != "policy_cls"}
         return ChainPolicyConfig(**fields, pick_policy_config=pick)
 

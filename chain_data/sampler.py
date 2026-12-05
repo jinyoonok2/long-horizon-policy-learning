@@ -47,6 +47,9 @@ class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     pick_approach_tries: int = 10
     pick_approach_candidates: int = 4  # placements per object until one keeps the real base clear
     pick_approach_base_margin_m: float = 0.03  # clearance of the RB-Y1 base box from static geometry
+    # The pick expert plans up to 32 pregrasps (4 batches of 8); v9 house 13 had 2 free grasps of 512
+    # and both plans failed. MolmoSpaces' own check only requires one.
+    pick_min_noncolliding_grasps: int = 16
     max_pick_objects_per_start: int = 8
     max_chain_start_attempts: int = 30
     grasp_check_count: int = 512
@@ -270,8 +273,9 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
                     _, grasps = load_grasps_for_object(asset_uid, sampler_config.grasp_check_count)
                     if len(grasps) > 0:
                         world = pos_quat_to_pose_mat(obj.position, obj.quat) @ grasps
-                        if int(np.sum(get_noncolliding_grasp_mask(model, data, world, 64))) == 0:
-                            self.rejections["pick_no_noncolliding_grasp"] += 1
+                        free = int(np.sum(get_noncolliding_grasp_mask(model, data, world, 64)))
+                        if free < sampler_config.pick_min_noncolliding_grasps:
+                            self.rejections["pick_few_noncolliding_grasps"] += 1
                             return None
                 except KeyError:
                     log.debug("grasp collision bodies missing; grasp check skipped for %s", name)
