@@ -142,7 +142,7 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
 # Part 2. Course version (completed)
 
 CS 6501 project "Failure-Aware VLM Supervision for Mobile Door Opening with
-MolmoBot". Frozen at tag `course-final` (commit `fb1f5d0`, branch
+MolmoBot". Frozen at tag `course-final` (commit `e699a7a`, branch
 `long-horizon-framework`), checked out in `workspaces/active`
 (= `/u/xna8aw/workspace/part-aware-policy-learning`). The full course plan is
 `git show course-final:PROJECT_PLAN.md`. Report material (numbers, charts,
