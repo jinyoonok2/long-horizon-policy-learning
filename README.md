@@ -1,7 +1,12 @@
 # Part-aware policy learning
 
-Current task: RB-Y1 navigation → door opening with a learned skill supervisor
-and replaceable navigation/opening executors.
+> **Course version (completed).** This checkout is the CS 6501 version, frozen at
+> tag `course-final`. New work (baseline version for Yan's paper) continues on
+> branch `baseline`, checked out at
+> `/u/xna8aw/workspace/part-aware-policy-learning-baseline`; see its README.
+
+Course task: RB-Y1 navigation → door opening (→ traverse → pick) with a learned
+skill supervisor and replaceable navigation/opening executors.
 
 Start here:
 

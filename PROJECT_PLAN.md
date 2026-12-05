@@ -6,6 +6,10 @@ Supervision for Mobile Door Opening with MolmoBot"). Data definitions and
 preparation live in [DATASET.md](DATASET.md). The previous (November 24) version
 is kept at `maintenance/cleanup_20261204_01/PROJECT_PLAN_before_20261204.txt`.
 
+This plan describes the **completed course version** (tag `course-final`). The
+baseline version for Yan's paper is planned on branch `baseline`
+(`/u/xna8aw/workspace/part-aware-policy-learning-baseline`, PROJECT_PLAN.md Part 1).
+
 ## Goal and scope
 
 An RB-Y1 robot navigates to a door, opens it, drives through, and picks up an
