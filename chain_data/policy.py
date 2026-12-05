@@ -552,6 +552,44 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         expert._execute_grasp_phase = grasp_phase
         expert._execute_lift_phase = lift_phase
 
+    def _trace_grasp(self, expert, action) -> None:
+        """One row per step from GRASP on (policy.pick_grasp_trace).
+
+        [step, phase, gripper joint, gripper command, rise m, vz m/s, |v| m/s, robot contacts, other
+        contacts, deepest robot contact m]. Pick-only n: failed lifts ended with the object in the air
+        touching nothing (house 11: 8 cm up), the gripper part-closed.
+        """
+        if not self.config.policy_config.pick_grasp_trace:
+            return
+        phase = str(getattr(getattr(expert, "current_phase", None), "name", ""))
+        trace = self.pick_result.setdefault("grasp_trace", [])
+        if phase not in ("GRASP", "LIFT", "DONE") or len(trace) >= 120:
+            return
+        env = self.task.env
+        model, data = env.current_model, env.current_data
+        obj = env.object_managers[env.current_batch_index].get_object_by_name(self.config.task_config.pickup_obj_name)
+        root = int(model.body_rootid[obj.body_id])
+        robot_root = int(model.body_rootid[int(self.robot_view.base.root_body_id)])
+        robot = other = 0
+        depth = 0.0
+        for i in range(data.ncon):
+            contact = data.contact[i]
+            roots = [int(model.body_rootid[model.geom_bodyid[g]]) for g in (contact.geom1, contact.geom2)]
+            if (roots[0] == root) != (roots[1] == root):
+                if (roots[1] if roots[0] == root else roots[0]) == robot_root:
+                    robot += 1
+                    depth = min(depth, float(contact.dist))
+                else:
+                    other += 1
+        velocity = np.zeros(6)
+        mujoco.mj_objectVelocity(model, data, mujoco.mjtObj.mjOBJ_BODY, int(obj.body_id), velocity, 0)
+        gripper = self.robot_view.get_move_group(f"{expert.arm_side}_gripper").joint_pos
+        command = (action or {}).get(f"{expert.arm_side}_gripper")
+        command = None if command is None else round(float(np.asarray(command, dtype=float).ravel()[0]), 1)
+        trace.append([int(self.task.num_steps_taken()), phase[0], round(float(gripper[0]), 4), command,
+                      self._object_rise(), round(float(velocity[5]), 3), round(float(np.linalg.norm(velocity[3:])), 3),
+                      robot, other, round(depth, 4)])
+
     def _lift_state(self) -> dict:
         """Why the lift test failed: object rise, what the object touches, what the gripper holds.
 
@@ -1334,6 +1372,10 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 return self._fail(ChainStage.PICK, "pick_no_trajectory")
             log.exception("[CHAIN] pick expert error")
             return self._fail(ChainStage.PICK, "pick_expert_error")
+        try:
+            self._trace_grasp(self._pick_policy, action)
+        except Exception as exc:  # diagnostics must not end the chain
+            self.pick_result["grasp_trace_error"] = f"{type(exc).__name__}: {exc}"[:200]
         if action.get("done", False):
             lifted = bool(self.task.object_lifted())
             self.pick_result["lifted"] = lifted
