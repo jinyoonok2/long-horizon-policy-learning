@@ -147,8 +147,12 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     base_obstacle_top_m: float = 0.45  # slabs reach from the floor to here (base box top 0.40 m)
     base_obstacle_min_height_m: float = 0.03  # lower geoms (floor, rugs, thresholds) are left out
     base_obstacle_max: int = 60  # nearest first
-    door_unique_cuboid_names: bool = True  # keep every geom the door expert lists (its dict is name-keyed)
-    door_frame_obstacle: bool = True  # frame of the door being opened, until the handle is grasped
+    # Keep every geom the door expert lists (its dict is name-keyed, one geom per object survives).
+    # Off: in v8 it grew the world 3x (house 1: ~270 -> 845 cuboids incl. visual geoms, 0.2 m activation)
+    # and door planning failed (FINETUNE_TRAJOPT_FAIL / IK_FAIL) where v7 planned.
+    door_unique_cuboid_names: bool = False
+    door_frame_obstacle: bool = True  # frame of the door being opened (static geoms of its doorway)
+    door_frame_phases: tuple[str, ...] = ("REACH_PRE_GRASP",)  # v7 arm contacts were here; grasp goes close
     door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable
     door_leaf_extra_m: float = 0.08  # handle to far edge of the leaf
 

@@ -269,17 +269,18 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     configs = kept
                     stats.update(renamed=renamed, renamed_dropped=dropped)
                 phase = getattr(getattr(expert, "current_phase", None), "name", "")
-                if policy_config.door_frame_obstacle and phase in ("REACH_PRE_GRASP", "REACH_GRASP"):
+                if policy_config.door_frame_obstacle and phase in policy_config.door_frame_phases:
                     frame, frame_dropped = self._door_frame_cuboids()
                     configs = configs + frame
                     stats.update(frame=len(frame), frame_dropped=frame_dropped, phase=phase)
                 if policy_config.base_obstacles:
-                    configs = configs + self._base_slabs(True, self.door_result)
+                    configs = configs + self._base_slabs(True, self.door_world)
                 stats["total"] = len(configs)
-                self.door_result["world"] = stats  # latest planning call
+                self.door_world["world"] = stats  # latest planning call
+                self.door_world["calls"] = self.door_world.get("calls", 0) + 1
             except Exception as exc:  # plan with what is built so far; recorded
                 log.exception("[CHAIN] door world additions failed")
-                self.door_result["world_error"] = f"{type(exc).__name__}: {exc}"[:300]
+                self.door_world["world_error"] = f"{type(exc).__name__}: {exc}"[:300]
             return configs
 
         expert._get_cuboid_configs = cuboid_configs
@@ -349,6 +350,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.failure_stage: str | None = None
         self.failure_reason: str | None = None
         self.door_result: dict[str, Any] = {}
+        self.door_world: dict[str, Any] = {}  # door expert's cuRobo world additions (door_result is rebuilt)
         self.pick_result: dict[str, Any] = {}
         self.approach_error: dict[str, float] = {}
         self.waypoint_timeouts: list[dict[str, Any]] = []
@@ -396,7 +398,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         return dict(stage_reached=self.stage.value, failure_stage=self.failure_stage,
                     failure_reason=self.failure_reason, stage_steps=dict(self.stage_steps),
                     stage_entry_step=dict(self.stage_entry_step),
-                    door_result=self.door_result, pick_result=self.pick_result,
+                    door_result=self.door_result, door_world=self.door_world, pick_result=self.pick_result,
                     approach_error=self.approach_error, waypoint_timeouts=self.waypoint_timeouts,
                     timeout_record_error=self.timeout_record_error)
 
