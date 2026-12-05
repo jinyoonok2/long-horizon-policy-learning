@@ -9,12 +9,15 @@ expert (the one behind MolmoBot's pick data) runs from there.
 Phase ids written per step (policy_phase): top-level stages 0-7, door sub-phases
 100 + DoorOpeningPhase, pick sub-phases 200 + PickAndPlacePhase index.
 """
+from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 import gc
+import itertools
 import logging
 from typing import Any
 
+import mujoco
 import numpy as np
 
 from lrl_molmospaces_extensions.policy.nav_then_door_opening_policy import (
@@ -28,6 +31,81 @@ from lrl_molmospaces_extensions.policy.navigation.door_navigation_policy import 
 log = logging.getLogger(__name__)
 
 ARM_HOME = np.array([0.5, 0.0, 0.0, -2.3, 0.0, -0.5, 0.0])  # RBY1 init arm pose (MolmoSpaces RBY1Config)
+
+
+def static_collision_geoms(model) -> np.ndarray:
+    """Collidable non-plane geoms that no joint or mocap moves (furniture, walls, door frames)."""
+    moving = np.zeros(model.nbody, dtype=bool)
+    for body in range(1, model.nbody):  # MuJoCo lists parents before children
+        moving[body] = (model.body_jntnum[body] > 0 or model.body_mocapid[body] >= 0
+                        or moving[model.body_parentid[body]] or model.body(body).name.startswith("robot_"))
+    collidable = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+    plane = model.geom_type == mujoco.mjtGeom.mjGEOM_PLANE
+    return np.where(collidable & ~plane & ~moving[model.geom_bodyid])[0]
+
+
+def box_overlaps_base(pose7, dims, margin: float = 0.0) -> bool:
+    """Cuboid (pose [x y z qw qx qy qz] and dims in the base frame) intersects the RB-Y1 base box."""
+    from scipy.spatial.transform import Rotation
+
+    from chain_data.config import BASE_BOX_HI, BASE_BOX_LO
+
+    pose7 = np.asarray(pose7, dtype=float)
+    rotation = Rotation.from_quat(pose7[3:], scalar_first=True).as_matrix()
+    points = (np.array(list(itertools.product([-0.5, 0.5], repeat=3))) * np.asarray(dims)) @ rotation.T + pose7[:3]
+    return bool(np.all(points.max(0) > np.asarray(BASE_BOX_LO) - margin)
+                and np.all(points.min(0) < np.asarray(BASE_BOX_HI) + margin))
+
+
+def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_count, in_robot_frame=True,
+                      margin: float = 0.0):
+    """Static geometry next to the robot as cuRobo cuboids from the floor to ``top`` above the base.
+
+    The door expert's cuRobo world has walls (one geom per wall body survives its name-keyed dict),
+    other doors and nearby objects but not the frame of the door it opens; the pick expert's has the
+    target, its support, objects on it and walls. Neither has all furniture next to the base, so
+    both planned the base into doorways, walls and drawers (pilot v7). Each geom's world AABB is
+    clipped to base height (arms and torso are higher, so their planning is unchanged); slabs that
+    already overlap the base box are dropped (the start would be in collision) and counted.
+    Returns (cuboid dicts, stats).
+    """
+    from chain_data.config import BASE_BOX_HI, BASE_BOX_LO
+    from molmo_spaces.utils.mj_model_and_data_utils import geom_aabb
+    from molmo_spaces.utils.pose import pose_mat_to_7d
+
+    base_tf = np.asarray(base_tf, dtype=float)
+    xy, z0 = base_tf[:2, 3], float(base_tf[2, 3])
+    world_to_base = np.linalg.inv(base_tf)
+    near = geoms[np.linalg.norm(data.geom_xpos[geoms, :2] - xy, axis=1) <= radius + model.geom_rbound[geoms]]
+    corners = np.array(list(itertools.product([0.0, 1.0], repeat=3)))
+    kept, dropped = [], []
+    for geom in near:
+        center, size = geom_aabb(model, data, [int(geom)])
+        lo, hi = center - size / 2, center + size / 2
+        lo[2], hi[2] = max(lo[2], z0), min(hi[2], z0 + top)
+        if hi[2] - lo[2] < 0.01 or hi[2] < z0 + min_height:
+            continue
+        gap = float(np.linalg.norm(np.maximum(0.0, np.maximum(lo[:2] - xy, xy - hi[:2]))))
+        if gap > radius:
+            continue
+        points = (world_to_base @ np.c_[lo + corners * (hi - lo), np.ones(8)].T).T[:, :3]
+        if (np.all(points.max(0) > np.asarray(BASE_BOX_LO) - margin)
+                and np.all(points.min(0) < np.asarray(BASE_BOX_HI) + margin)):
+            dropped.append(model.body(int(model.body_rootid[model.geom_bodyid[geom]])).name)
+            continue
+        kept.append((gap, int(geom), lo, hi))
+    kept.sort(key=lambda k: k[0])
+    cuboids = []
+    for gap, geom, lo, hi in kept[:max_count]:
+        pose = np.eye(4)
+        pose[:3, 3] = (lo + hi) / 2
+        if in_robot_frame:
+            pose = world_to_base @ pose
+        cuboids.append(dict(name=f"chain_base_slab_{geom}", pose=pose_mat_to_7d(pose).tolist(),
+                            dims=(hi - lo).tolist()))
+    stats = dict(slabs=len(cuboids), candidates=len(kept), dropped_overlap=len(dropped),
+                 dropped_bodies=sorted(set(dropped))[:6])
+    return cuboids, stats
 
 
 class ChainStage(str, Enum):
@@ -112,7 +190,131 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
     def opening_policy(self):
         policy = NavThenDoorOpeningPolicy.opening_policy.fget(self)
         self._set_waypoint_tolerance(policy)
+        self._install_door_world(policy)
         return policy
+
+    def _base_slabs(self, in_robot_frame: bool, record: dict) -> list[dict]:
+        policy_config = self.config.policy_config
+        model, data = self.task.env.current_model, self.task.env.current_data
+        if getattr(self, "_static_geoms_model", None) is not model:
+            self._static_geoms = static_collision_geoms(model)
+            self._static_geoms_model = model
+        cuboids, stats = base_slab_cuboids(
+            model, data, self.task.env.robots[0].get_world_pose_tf_mat(), self._static_geoms,
+            policy_config.base_obstacle_radius_m, policy_config.base_obstacle_top_m,
+            policy_config.base_obstacle_min_height_m, policy_config.base_obstacle_max, in_robot_frame)
+        record["base_obstacles"] = stats  # latest planning call
+        record["base_obstacle_calls"] = record.get("base_obstacle_calls", 0) + 1
+        return cuboids
+
+    def _door_frame_cuboids(self) -> tuple[list[dict], int]:
+        """Static geoms of the doorway being opened (frame; leaf and handle move), robot frame."""
+        from molmo_spaces.utils.mj_model_and_data_utils import geom_aabb
+        from molmo_spaces.utils.pose import pose_mat_to_7d
+
+        policy_config = self.config.policy_config
+        model, data = self.task.env.current_model, self.task.env.current_data
+        door = self.config.task_config.door_body_name
+        doorway = int(model.body_rootid[model.body(door).id])
+        static = self._static_geoms
+        world_to_base = np.linalg.inv(np.asarray(self.task.env.robots[0].get_world_pose_tf_mat(), dtype=float))
+        cuboids, dropped = [], 0
+        for geom in static[model.body_rootid[model.geom_bodyid[static]] == doorway]:
+            center, size = geom_aabb(model, data, [int(geom)])
+            pose = np.eye(4)
+            pose[:3, 3] = center
+            pose7 = pose_mat_to_7d(world_to_base @ pose)
+            if pose7[2] + size[2] / 2 < policy_config.base_obstacle_min_height_m:  # threshold, not frame
+                continue
+            if box_overlaps_base(pose7, size):
+                dropped += 1
+                continue
+            cuboids.append(dict(name=f"chain_door_frame_{int(geom)}", pose=pose7.tolist(), dims=size.tolist()))
+        return cuboids, dropped
+
+    def _install_door_world(self, expert) -> None:
+        """Door expert's cuRobo world: every geom it lists, the frame of its door before the grasp, base slabs.
+
+        (1) DoorOpeningPlannerPolicy keys its cuboids by object name, so of the 92-207 geoms it lists
+        (walls, objects within 3 m) one per object survived (houses 1 and 13: 81 and 36 kept); the
+        names are made unique here. (2) Doorways are structural, so the frame of the door being
+        opened is not in the world; in pilot v7 the base or an arm touched it in REACH_PRE_GRASP or
+        REACH_GRASP (houses 1, 8, 10, 11, 13). Its static geoms are added until the handle is
+        grasped. (3) Base slabs (base_slab_cuboids). Added cuboids that already overlap the base
+        box are left out (the start state would be in collision). The world is rebuilt each plan.
+        """
+        policy_config = self.config.policy_config
+        if getattr(expert, "_chain_world", False):
+            return
+        original = expert._get_cuboid_configs
+
+        def cuboid_configs():
+            configs = original()
+            try:
+                stats = dict(listed=len(configs))
+                if getattr(self, "_static_geoms_model", None) is not self.task.env.current_model:
+                    self._static_geoms = static_collision_geoms(self.task.env.current_model)
+                    self._static_geoms_model = self.task.env.current_model
+                if policy_config.door_unique_cuboid_names:
+                    seen, kept, renamed, dropped = Counter(), [], 0, 0
+                    for item in configs:
+                        seen[item["name"]] += 1
+                        if seen[item["name"]] > 1:
+                            if box_overlaps_base(item["pose"], item["dims"]):
+                                dropped += 1
+                                continue
+                            item = dict(item, name=f"{item['name']}#{seen[item['name']] - 1}")
+                            renamed += 1
+                        kept.append(item)
+                    configs = kept
+                    stats.update(renamed=renamed, renamed_dropped=dropped)
+                phase = getattr(getattr(expert, "current_phase", None), "name", "")
+                if policy_config.door_frame_obstacle and phase in ("REACH_PRE_GRASP", "REACH_GRASP"):
+                    frame, frame_dropped = self._door_frame_cuboids()
+                    configs = configs + frame
+                    stats.update(frame=len(frame), frame_dropped=frame_dropped, phase=phase)
+                if policy_config.base_obstacles:
+                    configs = configs + self._base_slabs(True, self.door_result)
+                stats["total"] = len(configs)
+                self.door_result["world"] = stats  # latest planning call
+            except Exception as exc:  # plan with what is built so far; recorded
+                log.exception("[CHAIN] door world additions failed")
+                self.door_result["world_error"] = f"{type(exc).__name__}: {exc}"[:300]
+            return configs
+
+        expert._get_cuboid_configs = cuboid_configs
+        expert._chain_world = True
+
+    def _install_pick_world(self, expert) -> None:
+        """Local cuRobo pick planning with the obstacles MolmoSpaces sends only to its planner server.
+
+        CuroboPickAndPlacePlannerPolicy builds its obstacle list (target, support, objects on the
+        support, walls; AABB cuboids in the robot frame) only when it plans through the cuRobo
+        server; local planning (server_urls empty, as here) calls _setup_collision_avoidance_config,
+        which the pick expert does not define, so pilots v1-v7 planned the pick in an empty world.
+        Same list here, plus the base slabs.
+        """
+        policy_config = self.config.policy_config
+        if not policy_config.pick_local_world or hasattr(expert, "_setup_collision_avoidance_config"):
+            return
+
+        def setup():
+            from curobo.geom.types import Cuboid, WorldConfig
+
+            cuboids = list(expert._get_collision_cuboids())
+            server = len(cuboids)
+            if policy_config.base_obstacles:
+                try:
+                    cuboids += [Cuboid(**c) for c in self._base_slabs(True, self.pick_result)]
+                except Exception as exc:  # plan with the server's list; recorded
+                    log.exception("[CHAIN] pick base obstacles failed")
+                    self.pick_result["base_obstacle_error"] = f"{type(exc).__name__}: {exc}"[:300]
+            world = WorldConfig(cuboid=cuboids)
+            expert.planner.motion_gen.update_world(world)
+            expert.planner.world_config = world
+            self.pick_result["world_cuboids"] = dict(server_list=server, total=len(cuboids))
+
+        expert._setup_collision_avoidance_config = setup
 
     def _set_waypoint_tolerance(self, expert) -> None:
         """Per-group "waypoint reached" tolerance for the cuRobo experts (theirs: 0.0275 on every joint).
@@ -478,6 +680,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 self._pick_policy = pick_config.policy_config.policy_cls(pick_config, self.task)
                 self._pick_policy.reset()  # pick data generation resets the expert after creating it
                 self._set_waypoint_tolerance(self._pick_policy)
+                self._install_pick_world(self._pick_policy)
                 check_phase_names(self._pick_policy.get_all_phases(), PICK_PHASES, "pick")
             self._safe_record_timeout(self._pick_policy, "pick")
             action = self._pick_policy.get_action(observation)

@@ -45,6 +45,8 @@ class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     pick_height_range: tuple[float, float] = (0.50, 1.05)  # object z - base z
     pick_approach_radius_range: tuple[float, float] = (0.0, 0.7)
     pick_approach_tries: int = 10
+    pick_approach_candidates: int = 4  # placements per object until one keeps the real base clear
+    pick_approach_base_margin_m: float = 0.03  # clearance of the RB-Y1 base box from static geometry
     max_pick_objects_per_start: int = 8
     max_chain_start_attempts: int = 30
     grasp_check_count: int = 512
@@ -201,6 +203,42 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
                 return target
         return None
 
+    def _place_for_pick(self, env, obj, robot_position: np.ndarray) -> np.ndarray | None:
+        """Approach pose as MolmoSpaces' pick sampler places the robot, with the real base kept clear.
+
+        place_robot_near keeps a 0.35 m radius free, but the RB-Y1 base box reaches 0.47 m at its
+        corners; in pilot v7 approach poses overlapped a chest of drawers (house 1) and the pick
+        expert's base could not move. A placement is kept only if no static geometry at base height
+        is within the margin of the base box; up to pick_approach_candidates placements are tried.
+        """
+        from chain_data.config import ChainPolicyConfig
+        from chain_data.policy import base_slab_cuboids, static_collision_geoms
+
+        sampler_config = self.config.task_sampler_config
+        model, data = env.current_model, env.current_data
+        if getattr(self, "_static_geoms_model", None) is not model:
+            self._static_geoms, self._static_geoms_model = static_collision_geoms(model), model
+        policy_config = self.config.policy_config or ChainPolicyConfig()
+        robot_view = env.current_robot.robot_view
+        for _ in range(sampler_config.pick_approach_candidates):
+            placed = env.place_robot_near(
+                robot_view=robot_view, target=obj, max_tries=sampler_config.pick_approach_tries,
+                sampling_radius_range=sampler_config.pick_approach_radius_range,
+                robot_safety_radius=sampler_config.robot_safety_radius,
+                preserve_z=float(robot_position[2]), face_target=True,
+            )
+            if not placed:
+                self.rejections["pick_approach_placement_failed"] += 1
+                return None
+            pose = robot_view.base.pose.copy()
+            _, stats = base_slab_cuboids(model, data, pose, self._static_geoms, policy_config.base_obstacle_radius_m,
+                                         policy_config.base_obstacle_top_m, policy_config.base_obstacle_min_height_m,
+                                         0, margin=sampler_config.pick_approach_base_margin_m)
+            if stats["dropped_overlap"] == 0:
+                return pose
+            self.rejections["pick_approach_base_overlap"] += 1
+        return None
+
     def _try_pick_object(self, env, name: str, pick_room: str, robot_position: np.ndarray) -> dict | None:
         sampler_config = self.config.task_sampler_config
         om = env.object_managers[env.current_batch_index]
@@ -215,16 +253,9 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         robot_view = env.current_robot.robot_view
         saved = (data.qpos.copy(), data.qvel.copy(), data.mocap_pos.copy(), data.mocap_quat.copy())
         try:
-            placed = env.place_robot_near(
-                robot_view=robot_view, target=obj, max_tries=sampler_config.pick_approach_tries,
-                sampling_radius_range=sampler_config.pick_approach_radius_range,
-                robot_safety_radius=sampler_config.robot_safety_radius,
-                preserve_z=float(robot_position[2]), face_target=True,
-            )
-            if not placed:
-                self.rejections["pick_approach_placement_failed"] += 1
+            pose = self._place_for_pick(env, obj, robot_position)
+            if pose is None:
                 return None
-            pose = robot_view.base.pose.copy()
             approach = [float(pose[0, 3]), float(pose[1, 3]), float(np.arctan2(pose[1, 0], pose[0, 0]))]
             if self.rooms.room_at(approach[:2]) != pick_room:
                 self.rejections["pick_approach_outside_pick_room"] += 1

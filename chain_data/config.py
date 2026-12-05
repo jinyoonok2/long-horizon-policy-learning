@@ -11,6 +11,7 @@ import re
 import tempfile
 
 from pydantic import Field
+import yaml
 
 from molmo_spaces.configs.camera_configs import MjcfCameraConfig, RBY1GoProD455CameraSystem
 from molmo_spaces.configs.policy_configs import CuroboPickAndPlacePlannerPolicyConfig
@@ -64,6 +65,45 @@ def fixed_base_urdf() -> str:
     return str(target)
 
 
+# RB-Y1 base + wheels collision box in the base frame (MuJoCo model, measured 12/05): cuRobo's 12 base
+# spheres (r 0.08 at z 0.10) cover x +-0.33, y +-0.30, z 0.02-0.18, i.e. 6 cm short in front and
+# 22 cm too low.
+BASE_BOX_LO = (-0.36, -0.32, 0.0)
+BASE_BOX_HI = (0.39, 0.35, 0.40)
+
+
+def base_spheres_yml(radius: float = 0.10, spacing: float = 0.08) -> str:
+    """MolmoSpaces' RB-Y1 cuRobo spheres with the base grown to the real base + wheel box.
+
+    Pilot v7: the door and pick experts planned the base into door frames, walls and furniture
+    (contacts at 0 to -0.14 m) because the sphere model ends inside the real base. Added: three
+    rings (z 0.10/0.20/0.30) of r=0.10 spheres along the box inset by r, so the outer surface meets
+    the box (x -0.36..0.39, y -0.32..0.35, z 0..0.40). The lowest torso sphere starts at z 0.51, and
+    the base-torso_1 pair is already ignored, so no new self-collision pairs at the locked torso.
+    """
+    from molmo_spaces.molmo_spaces_constants import ASSETS_DIR
+
+    source = Path(ASSETS_DIR) / "robots/rby1m/curobo_config/rby1m_holobase_spheres.yml"
+    spheres = yaml.safe_load(source.read_text())["collision_spheres"]
+    (x0, y0, _), (x1, y1, _) = BASE_BOX_LO, BASE_BOX_HI
+    x0, y0, x1, y1 = x0 + radius, y0 + radius, x1 - radius, y1 - radius
+    ring = []
+    for (ax, ay), (bx, by) in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+        n = max(1, int(round(max(abs(bx - ax), abs(by - ay)) / spacing)))
+        ring += [(ax + (bx - ax) * i / n, ay + (by - ay) * i / n) for i in range(n)]  # corners once
+    spheres["base"] = list(spheres["base"]) + [
+        {"center": [round(x, 4), round(y, 4), z], "radius": radius} for z in (0.10, 0.20, 0.30) for x, y in ring]
+    text = yaml.safe_dump({"collision_spheres": spheres}, sort_keys=False)
+    folder = Path(os.environ.get("PART_BASELINE_ROOT", tempfile.gettempdir())) / "cache" / "curobo_base_spheres"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "rby1m_holobase_spheres_full_base.yml"
+    if not target.exists() or target.read_text() != text:
+        partial = folder / f".{os.getpid()}.yml"
+        partial.write_text(text)
+        partial.replace(target)
+    return str(target)
+
+
 # Added head depth camera: a D455-like RGB-D camera on MolmoBot's head mount (58 deg vertical
 # field of view, the same model as the wrist cameras), with its own small mounting noise.
 HEAD_DEPTH_CAMERA = MjcfCameraConfig(
@@ -101,6 +141,14 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     waypoint_tolerance_base: float | None = 0.06  # x, y [m] and yaw [rad]; None = experts' 0.0275
     waypoint_tolerance_joint: float = 0.05  # torso and arm joints [rad]
     block_door_leaf: bool = True  # opened leaf as A* obstacle for the second navigation
+    pick_local_world: bool = True  # local cuRobo pick planning gets the obstacles the planner server gets
+    base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds
+    base_obstacle_radius_m: float = 1.0  # from the base centre to the geom's box (x, y)
+    base_obstacle_top_m: float = 0.45  # slabs reach from the floor to here (base box top 0.40 m)
+    base_obstacle_min_height_m: float = 0.03  # lower geoms (floor, rugs, thresholds) are left out
+    base_obstacle_max: int = 60  # nearest first
+    door_unique_cuboid_names: bool = True  # keep every geom the door expert lists (its dict is name-keyed)
+    door_frame_obstacle: bool = True  # frame of the door being opened, until the handle is grasped
     door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable
     door_leaf_extra_m: float = 0.08  # handle to far edge of the leaf
 
@@ -120,6 +168,7 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
     camera_config: RBY1HeadDepthCameraSystem = Field(default_factory=RBY1HeadDepthCameraSystem)
     policy_config: ChainPolicyConfig | None = None
     pick_fixed_base: bool = False  # True: pick expert plans the arm only (v6: then no plan reached the objects)
+    full_base_spheres: bool = True  # door and pick planners use base_spheres_yml()
     task_sampler_config: NavDoorPickTaskSamplerConfig = NavDoorPickTaskSamplerConfig(
         task_sampler_class=NavDoorPickTaskSampler, samples_per_house=2)
     task_config: NavDoorPickTaskConfig = NavDoorPickTaskConfig(task_cls=NavDoorPickTask)
@@ -133,6 +182,12 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
             urdf = fixed_base_urdf()
             pick.left_curobo_planner_config.urdf_path = urdf
             pick.right_curobo_planner_config.urdf_path = urdf
+        if self.full_base_spheres:
+            spheres = base_spheres_yml()
+            for planner in (pick.left_curobo_planner_config, pick.right_curobo_planner_config,
+                            door.opening_policy_config.left_curobo_planner_config,
+                            door.opening_policy_config.right_curobo_planner_config):
+                planner.collision_spheres_path = spheres
         fields = {k: getattr(door, k) for k in type(door).model_fields if k != "policy_cls"}
         return ChainPolicyConfig(**fields, pick_policy_config=pick)
 
