@@ -1207,10 +1207,25 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 worst["sim_range"] = [round(float(v), 4) for v in limits[worst["joint"]]]
             except Exception as exc:
                 worst["sim_range_error"] = f"{type(exc).__name__}"
+        # Is the waypoint itself far from the previous one (a jump in the trajectory), or did the arm fall
+        # behind a smooth trajectory? Pick-only l: 0.4-1.5 rad arm errors mid-trajectory with no contact.
+        arm = np.ones(len(waypoint), dtype=bool)
+        base = expert.planner_joint_ranges.get("base")
+        if base is not None:
+            arm[base[0]:base[1]] = False
+        tracking = {}
+        if index > 0:
+            previous = np.asarray(trajectory[index - 1], dtype=float)
+            tracking = dict(jump=round(float(np.max(np.abs(waypoint - previous)[arm])), 4),
+                            from_previous=round(float(np.max(np.abs(current[: len(waypoint)] - previous)[arm])), 4))
+        steps = np.abs(np.diff(np.asarray(trajectory, dtype=float), axis=0))[:, arm] if len(trajectory) > 1 else None
+        if steps is not None and steps.size:
+            tracking["largest_step"] = round(float(steps.max()), 4)
+            tracking["largest_step_at"] = int(np.argmax(steps.max(1)) + 1)
         if len(self.waypoint_timeouts) < 40:
             self.waypoint_timeouts.append(dict(expert=label, phase=str(getattr(expert.get_phase(), "value", expert.get_phase())),
                                                waypoint=int(index), of=len(trajectory), max_abs_error=errors,
-                                               worst_joint=worst,
+                                               worst_joint=worst, tracking=tracking,
                                                step=int(self.task.num_steps_taken()), contacts=self._robot_contacts()))
 
     def _robot_contacts(self, limit: int = 8) -> list[list]:
