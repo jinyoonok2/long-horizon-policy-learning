@@ -72,7 +72,7 @@ BASE_BOX_LO = (-0.36, -0.32, 0.0)
 BASE_BOX_HI = (0.39, 0.35, 0.40)
 
 
-def base_spheres_yml(radius: float = 0.10, spacing: float = 0.08) -> str:
+def base_spheres_yml(radius: float = 0.10, spacing: float = 0.08, rings: tuple[float, ...] = (0.10, 0.20, 0.30)) -> str:
     """MolmoSpaces' RB-Y1 cuRobo spheres with the base grown to the real base + wheel box.
 
     Pilot v7: the door and pick experts planned the base into door frames, walls and furniture
@@ -80,6 +80,9 @@ def base_spheres_yml(radius: float = 0.10, spacing: float = 0.08) -> str:
     rings (z 0.10/0.20/0.30) of r=0.10 spheres along the box inset by r, so the outer surface meets
     the box (x -0.36..0.39, y -0.32..0.35, z 0..0.40). The lowest torso sphere starts at z 0.51, and
     the base-torso_1 pair is already ignored, so no new self-collision pairs at the locked torso.
+    The default set (78 added spheres, 164 in all vs 86 stock) needs ~12 GB in pick planning and ran
+    out of memory on 16 GB GPUs in every pick-only trial; ``radius``, ``spacing`` and ``rings`` give
+    lighter sets (file name per set).
     """
     from molmo_spaces.molmo_spaces_constants import ASSETS_DIR
 
@@ -92,11 +95,13 @@ def base_spheres_yml(radius: float = 0.10, spacing: float = 0.08) -> str:
         n = max(1, int(round(max(abs(bx - ax), abs(by - ay)) / spacing)))
         ring += [(ax + (bx - ax) * i / n, ay + (by - ay) * i / n) for i in range(n)]  # corners once
     spheres["base"] = list(spheres["base"]) + [
-        {"center": [round(x, 4), round(y, 4), z], "radius": radius} for z in (0.10, 0.20, 0.30) for x, y in ring]
+        {"center": [round(x, 4), round(y, 4), z], "radius": radius} for z in rings for x, y in ring]
     text = yaml.safe_dump({"collision_spheres": spheres}, sort_keys=False)
     folder = Path(os.environ.get("PART_BASELINE_ROOT", tempfile.gettempdir())) / "cache" / "curobo_base_spheres"
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / "rby1m_holobase_spheres_full_base.yml"
+    tag = "" if (radius, spacing, tuple(rings)) == (0.10, 0.08, (0.10, 0.20, 0.30)) else \
+        f"_r{radius:g}_s{spacing:g}_z" + "-".join(f"{z:g}" for z in rings)
+    target = folder / f"rby1m_holobase_spheres_full_base{tag}.yml"
     if not target.exists() or target.read_text() != text:
         partial = folder / f".{os.getpid()}.yml"
         partial.write_text(text)
@@ -195,6 +200,9 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
     # (6 cm larger) door planning failed in 7 of 10 pilot v9 chains (v7: 2 of 25), at pre-grasp.
     full_base_spheres_door: bool = False
     full_base_spheres_pick: bool = True
+    base_sphere_radius: float = 0.10  # base_spheres_yml() set used by the planners above
+    base_sphere_spacing: float = 0.08
+    base_sphere_rings: tuple[float, ...] = (0.10, 0.20, 0.30)
     task_sampler_config: NavDoorPickTaskSamplerConfig = NavDoorPickTaskSamplerConfig(
         task_sampler_class=NavDoorPickTaskSampler, samples_per_house=2)
     task_config: NavDoorPickTaskConfig = NavDoorPickTaskConfig(task_cls=NavDoorPickTask)
@@ -215,7 +223,8 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
             planners += [door.opening_policy_config.left_curobo_planner_config,
                          door.opening_policy_config.right_curobo_planner_config]
         for planner in planners:
-            planner.collision_spheres_path = base_spheres_yml()
+            planner.collision_spheres_path = base_spheres_yml(self.base_sphere_radius, self.base_sphere_spacing,
+                                                              tuple(self.base_sphere_rings))
         fields = {k: getattr(door, k) for k in type(door).model_fields if k != "policy_cls"}
         return ChainPolicyConfig(**fields, pick_policy_config=pick)
 
