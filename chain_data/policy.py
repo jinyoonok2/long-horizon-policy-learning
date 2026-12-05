@@ -670,11 +670,16 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             if robot[0] == robot[1]:
                 continue  # self-contact or scene-only
             mine, other = (bodies[0], bodies[1]) if robot[0] else (bodies[1], bodies[0])
-            root = model.body(model.body_rootid[model.body(other).id]).name
-            key = (mine.removeprefix("robot_0/"), root)
+            # The body itself, not its root: a door's root holds both the static frame and the leaf.
+            body = model.body(other).id
+            moving = False
+            while body > 0 and not moving:
+                moving = model.body_jntnum[body] > 0
+                body = model.body_parentid[body]
+            key = (mine.removeprefix("robot_0/"), other, "moving" if moving else "static")
             pairs[key] = min(pairs.get(key, 0.0), float(contact.dist))
         ranked = sorted(pairs.items(), key=lambda item: item[1])[:limit]
-        return [[mine, other, round(dist, 4)] for (mine, other), dist in ranked]
+        return [[mine, other, kind, round(dist, 4)] for (mine, other, kind), dist in ranked]
 
     def _safe_record_timeout(self, expert, label: str) -> None:
         try:
