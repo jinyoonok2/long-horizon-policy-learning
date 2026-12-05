@@ -249,8 +249,13 @@ class ChainNavPolicy(NavDoorAStarSmoothPlannerPolicy):
 class ChainPolicy(NavThenDoorOpeningPolicy):
     @staticmethod
     def pick_config(config):
-        return config.model_copy(deep=True, update={"policy_config": config.policy_config.pick_policy_config,
+        pick = config.model_copy(deep=True, update={"policy_config": config.policy_config.pick_policy_config,
                                                     "task_type": "pick"})
+        offset = config.policy_config.pick_pregrasp_offset_m
+        if offset is not None:
+            # Pregrasp = grasp backed off along the approach axis; GRASP then moves this far + 1 cm straight in.
+            pick.policy_config.pregrasp_z_offset = float(offset)
+        return pick
 
     @staticmethod
     def add_auxiliary_objects(config, spec) -> None:
@@ -395,9 +400,12 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 self.pick_result["start_overlap_dropped"] = overlap[:8]
                 cuboids = [c for c in cuboids if c.name not in set(overlap)]
             if policy_config.pick_world_exclude_target:
-                # Pregrasp = a grasp checked against the object's mesh, backed off 2 cm. The target's AABB
-                # contains the fingers of most side grasps, so cuRobo found no IK (pick-only c: IK_FAIL
-                # in 11 of 15 trials; the same tasks planned without a world).
+                # Pregrasp = a grasp checked against the object's mesh, backed off 2 cm (MolmoBot). The
+                # target's AABB contains the fingers of most side grasps, so cuRobo found no IK (pick-only
+                # c: IK_FAIL in 11 of 15 trials; the same tasks planned without a world). Without the
+                # target, though, picks that lifted in c failed (g, houses 1 and 3: the approach is no
+                # longer kept off the object), so the default keeps it and backs the pregrasp off
+                # further (pick_pregrasp_offset_m).
                 target = self.config.task_config.pickup_obj_name
                 if any(c.name == target for c in cuboids):
                     cuboids = [c for c in cuboids if c.name != target]
