@@ -109,6 +109,39 @@ def base_spheres_yml(radius: float = 0.10, spacing: float = 0.08, rings: tuple[f
     return str(target)
 
 
+
+def grown_base_spheres_yml(radius: float = 0.12, bottom: float = 0.02) -> str:
+    """MolmoSpaces' RB-Y1 spheres with the 12 stock base spheres moved out to the real base box.
+
+    Stock base: 12 spheres r=0.08 at z=0.10 on a ring at x +-0.25, y +-0.22, i.e. a sphere model that
+    ends 6 cm short of the base front (x 0.39) and 3 cm short at the back and sides, and below z=0.18.
+    Pick-only n/o: the pick planner drove the base into countertops, stands and tables (contacts in 4/20
+    trials). More spheres run out of memory on 16 GB GPUs (164: always; 102: p). Same count and layout
+    here (4 per x side, 2 more per y side), radius ``radius``, tangent to the box faces, bottom at
+    ``bottom`` above the floor.
+    """
+    from molmo_spaces.molmo_spaces_constants import ASSETS_DIR
+
+    source = Path(ASSETS_DIR) / "robots/rby1m/curobo_config/rby1m_holobase_spheres.yml"
+    spheres = yaml.safe_load(source.read_text())["collision_spheres"]
+    assert len(spheres["base"]) == 12, "stock base sphere layout changed"
+    (x0, y0, _), (x1, y1, _) = BASE_BOX_LO, BASE_BOX_HI
+    x0, y0, x1, y1 = x0 + radius, y0 + radius, x1 - radius, y1 - radius
+    z = bottom + radius
+    ys = [y0 + (y1 - y0) * i / 3 for i in range(4)]
+    xs = [x0 + (x1 - x0) * i / 3 for i in (1, 2)]
+    centers = [(x, y) for x in (x0, x1) for y in ys] + [(x, y) for y in (y0, y1) for x in xs]
+    spheres["base"] = [{"center": [round(x, 4), round(y, 4), round(z, 4)], "radius": radius} for x, y in centers]
+    text = yaml.safe_dump({"collision_spheres": spheres}, sort_keys=False)
+    folder = Path(os.environ.get("PART_BASELINE_ROOT", tempfile.gettempdir())) / "cache" / "curobo_base_spheres"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"rby1m_holobase_spheres_grown_base_r{radius:g}_b{bottom:g}.yml"
+    if not target.exists() or target.read_text() != text:
+        partial = folder / f".{os.getpid()}.yml"
+        partial.write_text(text)
+        partial.replace(target)
+    return str(target)
+
 # Added head depth camera: a D455-like RGB-D camera on MolmoBot's head mount (58 deg vertical
 # field of view, the same model as the wrist cameras), with its own small mounting noise.
 HEAD_DEPTH_CAMERA = MjcfCameraConfig(
@@ -223,6 +256,8 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
     base_sphere_radius: float = 0.10  # base_spheres_yml() set used by the planners above
     base_sphere_spacing: float = 0.08
     base_sphere_rings: tuple[float, ...] = (0.10, 0.20, 0.30)
+    grown_base_spheres_pick: bool = False  # pick: grown_base_spheres_yml() (12 base spheres on the real box); overrides full
+    grown_base_sphere_radius: float = 0.12
     task_sampler_config: NavDoorPickTaskSamplerConfig = NavDoorPickTaskSamplerConfig(
         task_sampler_class=NavDoorPickTaskSampler, samples_per_house=2)
     task_config: NavDoorPickTaskConfig = NavDoorPickTaskConfig(task_cls=NavDoorPickTask)
@@ -245,6 +280,9 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
         for planner in planners:
             planner.collision_spheres_path = base_spheres_yml(self.base_sphere_radius, self.base_sphere_spacing,
                                                               tuple(self.base_sphere_rings))
+        if self.grown_base_spheres_pick:
+            for planner in (pick.left_curobo_planner_config, pick.right_curobo_planner_config):
+                planner.collision_spheres_path = grown_base_spheres_yml(self.grown_base_sphere_radius)
         fields = {k: getattr(door, k) for k in type(door).model_fields if k != "policy_cls"}
         return ChainPolicyConfig(**fields, pick_policy_config=pick)
 
