@@ -358,6 +358,69 @@ class ChainNavPolicy(NavDoorAStarSmoothPlannerPolicy):
             return waypoints
         return super().stop_plan(waypoints)
 
+    # Set by ChainPolicy (policy.nav_turn_guard): xy -> static clearance (m); turns need turn_clearance_m.
+    turn_clearance = None
+    turn_clearance_m: float = 0.5
+    turn_guard_log: list | None = None
+
+    def build_policy_plan(self, world_waypoints):
+        plan = super().build_policy_plan(world_waypoints)
+        if self.turn_clearance is None or len(plan) < 2:
+            return plan
+        try:
+            return self._guard_turns(np.asarray(plan, dtype=float))
+        except Exception as exc:  # keep LRL's plan; recorded
+            log.exception("[CHAIN] nav turn guard failed")
+            if self.turn_guard_log is not None and len(self.turn_guard_log) < 20:
+                self.turn_guard_log.append(dict(error=f"{type(exc).__name__}: {exc}"[:200]))
+            return plan
+
+    def _guard_turns(self, plan: np.ndarray) -> np.ndarray:
+        """LRL's plan with the heading held wherever the base has no room to turn (holonomic base).
+
+        LRL turns in place at the start to the path tangent, follows the tangent and turns in place at the
+        goal; A* keeps the centre 0.35 m from walls but the base corners sweep a 0.47 m circle. Chain l:
+        two of three door navigations failed in the first turn at the start (base shoved 0.2-0.46 m, then
+        stuck against two walls). Here the heading changes only at points with static clearance >=
+        turn_clearance_m; elsewhere the base translates with the heading it has. At the last such point
+        it turns to the goal heading, so the final in-place turn is small.
+        """
+        xy = plan[:, :2]
+        final_xy, final_theta = xy[-1], float(plan[-1, 2])
+        end = len(plan)
+        while end > 0 and np.linalg.norm(xy[end - 1] - final_xy) < 1e-6:
+            end -= 1  # rows from ``end`` on: LRL's final turn at the goal
+        clear = np.array([self.turn_clearance(p) >= self.turn_clearance_m for p in xy[:end]], dtype=bool)
+        yaw = float(np.asarray(self.robot_view.get_noop_ctrl_dict(["base"])["base"][2]).reshape(-1)[0])
+
+        def turn(x, y, start, target):
+            return [[x, y, float(np.asarray(a).reshape(-1)[0])]
+                    for a in self.max_angle_waypoints(np.array([[start], [target]]))]
+
+        rows, held, turns = [], 0, 0
+        for i in range(end):
+            x, y, theta = plan[i]
+            if clear[i]:
+                desired = float(theta) if clear[i + 1:].any() else final_theta
+                if abs(np.arctan2(np.sin(desired - yaw), np.cos(desired - yaw))) > 1e-3:
+                    rows += turn(x, y, yaw, desired)
+                    turns += 1
+                    yaw = desired
+            else:
+                held += 1
+            rows.append([x, y, yaw])
+        rows += turn(final_xy[0], final_xy[1], yaw, final_theta)
+        out = [rows[0]]
+        for row in rows[1:]:
+            if np.max(np.abs(np.asarray(row) - np.asarray(out[-1]))) > 1e-9:
+                out.append(row)
+        if self.turn_guard_log is not None and len(self.turn_guard_log) < 20:
+            self.turn_guard_log.append(dict(rows=len(out), lrl_rows=len(plan), held=held, path_rows=int(end),
+                                            start_clear=bool(clear[0]) if len(clear) else None, turns=turns,
+                                            final_turn_rad=round(abs(float(np.arctan2(np.sin(final_theta - yaw),
+                                                                                      np.cos(final_theta - yaw)))), 3)))
+        return np.array(out)
+
 
 class ChainPolicy(NavThenDoorOpeningPolicy):
     @staticmethod
@@ -1184,6 +1247,25 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.nav_policy.goal_override = None
         self._navigation_grid_ready = False
         self._door_pass: dict[str, Any] = {}
+        self._install_nav_turn_guard()
+
+    def _install_nav_turn_guard(self) -> None:
+        """policy.nav_turn_guard: the navigation plan turns the base only where it has room (ChainNavPolicy)."""
+        nav, policy_config = self.nav_policy, self.config.policy_config
+        if not policy_config.nav_turn_guard:
+            nav.turn_clearance = None
+            return
+
+        def clearance(xy) -> float:
+            model, data = self.task.env.current_model, self.task.env.current_data
+            if getattr(self, "_static_geoms_model", None) is not model:
+                self._static_geoms, self._static_geoms_model = static_collision_geoms(model), model
+            return static_clearance(model, data, self._static_geoms, xy, float(self.robot_view.base.pose[2, 3]),
+                                    policy_config.base_obstacle_top_m, policy_config.base_obstacle_min_height_m)
+
+        nav.turn_clearance = clearance
+        nav.turn_clearance_m = float(policy_config.turn_clearance_m)
+        nav.turn_guard_log = self.pick_result.setdefault("nav_turn_guard", [])
 
     def reset(self):
         super().reset()
