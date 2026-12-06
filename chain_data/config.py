@@ -180,6 +180,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # 2/3 door-navigation failures were the in-place turn at the start, next to two walls.
     nav_turn_guard: bool = False
     door_max_steps: int = 1000  # cap on door-opening steps (expert recovery loops)
+    # Pick: upstream's "closed on nothing -> back to PREGRASP" never counts a retry (chain l house 3: 1512 pick
+    # steps to the horizon). Lifted picks so far took at most 300 steps (95 picks, u-y and l).
+    pick_max_steps: int = 600
     waypoint_tolerance_base: float | None = 0.06  # x, y [m] and yaw [rad]; None = experts' 0.0275
     waypoint_tolerance_joint: float = 0.05  # torso and arm joints [rad]
     # Door expert: pulling or pushing the leaf, the arm stayed 0.05-0.09 rad behind (v9/v10 houses 4, 15,

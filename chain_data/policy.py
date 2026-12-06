@@ -1982,5 +1982,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         if self.stage == ChainStage.APPROACH:
             return self._approach_action()
         if self.stage == ChainStage.PICK:
+            if self.stage_steps.get(ChainStage.PICK.value, 0) > self.config.policy_config.pick_max_steps:
+                return self._fail(ChainStage.PICK, "pick_timeout")
             return self._pick_action(observation)
         return self._done_action()
