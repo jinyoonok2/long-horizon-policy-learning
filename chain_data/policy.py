@@ -397,6 +397,7 @@ class ChainNavPolicy(NavDoorAStarSmoothPlannerPolicy):
     turn_clearance = None
     turn_clearance_m: float = 0.5
     turn_guard_log: list | None = None
+    turn_guard_start_only: bool = False  # policy.nav_turn_guard_start_only
 
     def build_policy_plan(self, world_waypoints):
         plan = super().build_policy_plan(world_waypoints)
@@ -419,6 +420,11 @@ class ChainNavPolicy(NavDoorAStarSmoothPlannerPolicy):
         stuck against two walls). Here the heading changes only at points with static clearance >=
         turn_clearance_m; elsewhere the base translates with the heading it has. At the last such point
         it turns to the goal heading, so the final in-place turn is small.
+
+        turn_guard_start_only: the heading is held only up to the first point with clearance; the base turns
+        there to LRL's heading and LRL's rows follow unchanged. Chains m/n/o h1 t1: the full guard held a
+        heading 0.6 rad off the tangent into a narrow diagonal passage and the base stuck between two walls
+        (LRL's tangent heading passed in l).
         """
         xy = plan[:, :2]
         final_xy, final_theta = xy[-1], float(plan[-1, 2])
@@ -432,19 +438,25 @@ class ChainNavPolicy(NavDoorAStarSmoothPlannerPolicy):
             return [[x, y, float(np.asarray(a).reshape(-1)[0])]
                     for a in self.max_angle_waypoints(np.array([[start], [target]]))]
 
-        rows, held, turns = [], 0, 0
+        rows, held, turns, handed = [], 0, 0, None
         for i in range(end):
             x, y, theta = plan[i]
             if clear[i]:
-                desired = float(theta) if clear[i + 1:].any() else final_theta
+                start_only = self.turn_guard_start_only
+                desired = float(theta) if start_only or clear[i + 1:].any() else final_theta
                 if abs(np.arctan2(np.sin(desired - yaw), np.cos(desired - yaw))) > 1e-3:
                     rows += turn(x, y, yaw, desired)
                     turns += 1
                     yaw = desired
+                if start_only:  # LRL's rows from here on (tangent heading, final turn at the goal)
+                    rows += [[float(v) for v in r] for r in plan[i:]]
+                    handed, yaw = i, final_theta
+                    break
             else:
                 held += 1
             rows.append([x, y, yaw])
-        rows += turn(final_xy[0], final_xy[1], yaw, final_theta)
+        if handed is None:
+            rows += turn(final_xy[0], final_xy[1], yaw, final_theta)
         out = [rows[0]]
         for row in rows[1:]:
             if np.max(np.abs(np.asarray(row) - np.asarray(out[-1]))) > 1e-9:
@@ -452,6 +464,7 @@ class ChainNavPolicy(NavDoorAStarSmoothPlannerPolicy):
         if self.turn_guard_log is not None and len(self.turn_guard_log) < 20:
             self.turn_guard_log.append(dict(rows=len(out), lrl_rows=len(plan), held=held, path_rows=int(end),
                                             start_clear=bool(clear[0]) if len(clear) else None, turns=turns,
+                                            handed_to_lrl_at=handed,
                                             final_turn_rad=round(abs(float(np.arctan2(np.sin(final_theta - yaw),
                                                                                       np.cos(final_theta - yaw)))), 3)))
         return np.array(out)
@@ -1335,6 +1348,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
         nav.turn_clearance = clearance
         nav.turn_clearance_m = float(policy_config.turn_clearance_m)
+        nav.turn_guard_start_only = bool(policy_config.nav_turn_guard_start_only)
         nav.turn_guard_log = self.pick_result.setdefault("nav_turn_guard", [])
 
     def reset(self):

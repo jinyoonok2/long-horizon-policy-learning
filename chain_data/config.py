@@ -179,6 +179,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # Navigation plans turn the base only at points with turn_clearance_m (heading held elsewhere). Chain l:
     # 2/3 door-navigation failures were the in-place turn at the start, next to two walls.
     nav_turn_guard: bool = False
+    # With nav_turn_guard: hold the heading only until the first point with clearance, then LRL's plan
+    # (m/n/o h1 t1: the full guard held a heading off the tangent into a narrow diagonal passage; stuck).
+    nav_turn_guard_start_only: bool = False
     # Command the torso to 0 on every step (the experts' cuRobo models assume it there). Off: the noop torso
     # target is the current position, latched at a handoff (l/m door stage: median 0.03 rad when the door
     # passed, 0.05 in door timeouts; pick stage: 0.05 lifted, 0.07-0.13 failed, up to 0.39).
