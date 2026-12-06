@@ -199,17 +199,18 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_target_per_geom: bool = True  # target as one AABB per collidable geom (body AABB holds the pregrasp)
     # None = MolmoBot's 0.02. Pick-only i (0.08): house 6 planned, but house 1 no longer lifted (GRASP moves
     # offset + 1 cm in joint-interpolated steps) and house 4's vase still held the pregrasp in its AABB.
-    pick_pregrasp_offset_m: float | None = None
+    # v12 default 0.08 with the straight GRASP line (pick-only q..x); a blocked line retries 3 cm shorter.
+    pick_pregrasp_offset_m: float | None = 0.08
     pick_drop_start_penetrations: bool = True  # cuboids the start spheres already penetrate are left out
     # Left out when deeper than this (negative: also when this close). cuRobo has no sphere buffer and rejects any
     # penetration: w houses 15/16/28 replanned after a missed grasp with fingers 0.3-2 mm into the target's boxes
     # and every PREGRASP batch ended INVALID_START_STATE_WORLD_COLLISION (TRAJOPT_FAIL).
     pick_start_penetration_m: float = -0.001
     # LIFT is only the reversed GRASP (3 cm back along the approach axis); then this far straight up. None = upstream.
-    pick_vertical_lift_m: float | None = None
-    pick_lift_skip_retreat: bool = False  # with the vertical lift: straight up right after the grasp, no retreat
+    pick_vertical_lift_m: float | None = 0.05
+    pick_lift_skip_retreat: bool = True  # with the vertical lift: straight up right after the grasp, no retreat
     # GRASP approach as a straight line (IK every step, seeded by the last); None = upstream joint interpolation.
-    pick_grasp_straight_step_m: float | None = None
+    pick_grasp_straight_step_m: float | None = 0.01
     pick_grasp_straight_max_jump_rad: float = 0.5  # larger joint jump between line IKs: fall back to upstream
     # "dls": the line (GRASP and the vertical lift) by damped least squares on the arm joints only (base and
     # torso fixed); "curobo": cuRobo IK per segment (base joints free, no collision check). Upstream on failure.
@@ -222,7 +223,7 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_pregrasp_offset_min_m: float | None = 0.03  # blocked line -> back to PREGRASP with the offset 3 cm shorter
     pick_grasp_trace: bool = True  # record gripper, object rise/speed and contacts per step from GRASP on
     # Lift test over this many hold steps after the expert is done (0 = MolmoSpaces' one-instant test).
-    pick_hold_steps: int = 0
+    pick_hold_steps: int = 5
     # RB-Y1 finger actuator is a motor: the command is the squeeze force (N). Expert closes with 100. None = 100.
     pick_gripper_close_command: float | None = None
     # Keep sending the last pick gripper command when the expert returns {} (phase changes); the noop is 0 N.
@@ -274,11 +275,11 @@ class NavDoorPickChainConfig(RBY1NavDoorOpeningBalancedSweepBaseConfig):
     # cylinder over 75% of the leaf's swing radius, tuned with the stock spheres; with the real base
     # (6 cm larger) door planning failed in 7 of 10 pilot v9 chains (v7: 2 of 25), at pre-grasp.
     full_base_spheres_door: bool = False
-    full_base_spheres_pick: bool = True
+    full_base_spheres_pick: bool = False  # the full set OOMs the 14.6 GB GPUs in pick planning
     base_sphere_radius: float = 0.10  # base_spheres_yml() set used by the planners above
     base_sphere_spacing: float = 0.08
     base_sphere_rings: tuple[float, ...] = (0.10, 0.20, 0.30)
-    grown_base_spheres_pick: bool = False  # pick: grown_base_spheres_yml() (12 base spheres on the real box); overrides full
+    grown_base_spheres_pick: bool = True  # pick: grown_base_spheres_yml() (12 base spheres on the real box); overrides full
     grown_base_sphere_radius: float = 0.12
     task_sampler_config: NavDoorPickTaskSamplerConfig = NavDoorPickTaskSamplerConfig(
         task_sampler_class=NavDoorPickTaskSampler, samples_per_house=2)
