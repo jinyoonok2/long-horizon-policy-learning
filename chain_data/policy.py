@@ -1228,6 +1228,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
     def _init_chain_state(self) -> None:
         self.stage = ChainStage.NAVIGATE_DOOR
         self._pick_policy = None
+        self._pick_arm_side: str | None = None  # kept after the pick expert is released (done action)
         self._pick_support_name = None
         self._pick_gripper_command = None
         self._pick_hold_targets: dict[str, np.ndarray] = {}
@@ -1339,6 +1340,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         """
         self._opening_policy = None
         if self.stage == ChainStage.DONE:
+            if self._pick_policy is not None:
+                self._pick_arm_side = getattr(self._pick_policy, "arm_side", None)
             self._pick_policy = None
         gc.collect()
         try:
@@ -1895,11 +1898,14 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
         Chain l: three chains lifted the object (hold test passed, task success True on every hold step),
         then the done step's noop gripper (0 N) let go and the episode's final judge_success read False.
+        The arm comes from _pick_arm_side: _enter(DONE) releases the pick expert before this is called
+        (chain m house 3: the first version of this fix read _pick_policy, found None, sent the noop).
         """
         action = super()._done_action(**metadata)
         policy = getattr(self, "_pick_policy", None)
-        if policy is not None and (getattr(self, "pick_result", None) or {}).get("lifted"):
-            action.update(self._hold_action(policy.arm_side))
+        arm = getattr(policy, "arm_side", None) or getattr(self, "_pick_arm_side", None)
+        if arm is not None and (getattr(self, "pick_result", None) or {}).get("lifted"):
+            action.update(self._hold_action(arm))
         return action
 
     def _hold_action(self, arm: str) -> dict:
