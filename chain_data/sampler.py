@@ -90,6 +90,10 @@ class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     # the door stage passed 20/28 pushed doors and 14/47 pulled ones (planning failures, arm-leaf contact).
     door_direction: str = "any"
     grasp_check_count: int = 512
+    # MolmoSpaces' RB-Y1 holonomic base: slide joints and actuators stop at +-25 m (robots/rby1.py); house 8's
+    # floor reaches 32.5 m and its chains stuck at y = 25.000 (j, k, l, n, r). Houses whose floor polygons
+    # reach beyond this are skipped (4 of 172 cached train houses). None: no check.
+    max_floor_coordinate_m: float | None = None
 
 
 class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
@@ -186,6 +190,13 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         if self.is_house_sampling_complete():
             raise HouseInvalidForTask(f"{self.house_trials[self.current_house_index]} trials recorded "
                                       "(samples_per_house)")
+        limit = self.config.task_sampler_config.max_floor_coordinate_m
+        if limit is not None:
+            extent = max(float(np.abs(room["polygon"]).max()) for room in self.rooms.rooms.values())
+            if extent > limit:
+                self.rejections["house_beyond_base_range"] += 1
+                self._write_sampling_summary()
+                raise HouseInvalidForTask(f"floor reaches {extent:.1f} m, beyond the base's {limit} m range")
         doors = [d for d in door_body_names if self._pick_room_has_candidates(d)]
         if not doors:
             self.rejections["house_no_door_to_pick_room"] += 1
