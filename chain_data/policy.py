@@ -233,6 +233,41 @@ def doorway_gap(model, data, center, normal, half_depth, z0, z_lo=0.03, z_hi=1.6
     return max(gaps, key=lambda g: (max(0.0, min(g[1], 0.5) - max(g[0], -0.5)), g[1] - g[0]))
 
 
+def door_leaf_boxes(model, data, door_body: int) -> list[tuple[int, np.ndarray, np.ndarray, np.ndarray]]:
+    """Leaf of a door as oriented boxes: (body, centre, rotation, full dims) in the world, one per body.
+
+    Bodies: the door body and its descendants that have children; childless descendants are its
+    handles (MolmoSpaces' Door._get_handle_leaf_body_ids) and stay out, so the gripper can reach
+    them. Each box bounds that body's collidable geoms (their local AABB corners) in the body frame.
+    """
+    children: dict[int, list[int]] = {}
+    for body in range(1, model.nbody):
+        children.setdefault(int(model.body_parentid[body]), []).append(body)
+    bodies, stack = [], [door_body]
+    while stack:
+        body = stack.pop()
+        if body == door_body or children.get(body):
+            bodies.append(body)
+        stack.extend(children.get(body, []))
+    signs = np.array(list(itertools.product((-1.0, 1.0), repeat=3)))
+    boxes = []
+    for body in bodies:
+        geoms = [g for g in np.flatnonzero(model.geom_bodyid == body)
+                 if model.geom_contype[g] or model.geom_conaffinity[g]]
+        if not geoms:
+            continue
+        rotation, origin = data.xmat[body].reshape(3, 3), data.xpos[body]
+        points = []
+        for geom in geoms:
+            centre, half = model.geom_aabb[geom][:3], model.geom_aabb[geom][3:]
+            corners = data.geom_xpos[geom] + (centre + signs * half) @ data.geom_xmat[geom].reshape(3, 3).T
+            points.append((corners - origin) @ rotation)
+        points = np.concatenate(points)
+        lo, hi = points.min(0), points.max(0)
+        boxes.append((int(body), origin + rotation @ ((lo + hi) / 2), rotation.copy(), hi - lo))
+    return boxes
+
+
 def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_count, in_robot_frame=True,
                       margin: float = 0.0, from_floor: bool = False, inflate: float = 0.0):
     """Static geometry next to the robot as cuRobo cuboids from the floor to ``top`` above the base.
@@ -495,6 +530,34 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             cuboids.append(dict(name=f"chain_door_frame_{int(geom)}", pose=pose7.tolist(), dims=size.tolist()))
         return cuboids, dropped
 
+    def _door_leaf_cuboids(self) -> tuple[list[dict], int]:
+        """Leaves of the doorway being opened (door_leaf_boxes), robot frame; boxes on the base are left out.
+
+        Every hinged body of the doorway whose joint is not a handle joint: the leaf being opened and, in
+        a double doorway, the other leaf (chain m house 3: the base touched it in REACH_PRE_GRASP).
+        """
+        from molmo_spaces.utils.pose import pose_mat_to_7d
+
+        model, data = self.task.env.current_model, self.task.env.current_data
+        door = model.body(self.config.task_config.door_body_name).id
+        root = int(model.body_rootid[door])
+        leaves = sorted({int(model.jnt_bodyid[j]) for j in range(model.njnt)
+                         if model.jnt_type[j] == mujoco.mjtJoint.mjJNT_HINGE
+                         and int(model.body_rootid[model.jnt_bodyid[j]]) == root
+                         and "handle" not in (model.joint(j).name or "").lower()} | {door})
+        world_to_base = np.linalg.inv(np.asarray(self.task.env.robots[0].get_world_pose_tf_mat(), dtype=float))
+        cuboids, dropped = [], 0
+        boxes = [box for leaf in leaves for box in door_leaf_boxes(model, data, leaf)]
+        for body, centre, rotation, dims in boxes:
+            pose = np.eye(4)
+            pose[:3, :3], pose[:3, 3] = rotation, centre
+            pose7 = pose_mat_to_7d(world_to_base @ pose)
+            if box_overlaps_base(pose7, dims):
+                dropped += 1
+                continue
+            cuboids.append(dict(name=f"chain_door_leaf_{body}", pose=pose7.tolist(), dims=dims.tolist()))
+        return cuboids, dropped
+
     def _install_door_world(self, expert) -> None:
         """Door expert's cuRobo world: every geom it lists, the frame of its door before the grasp, base slabs.
 
@@ -536,6 +599,10 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     frame, frame_dropped = self._door_frame_cuboids()
                     configs = configs + frame
                     stats.update(frame=len(frame), frame_dropped=frame_dropped, phase=phase)
+                if policy_config.door_leaf_obstacle and phase in policy_config.door_frame_phases:
+                    leaf, leaf_dropped = self._door_leaf_cuboids()
+                    configs = configs + leaf
+                    stats.update(leaf=len(leaf), leaf_dropped=leaf_dropped, phase=phase)
                 if policy_config.base_obstacles:
                     configs = configs + self._base_slabs(True, self.door_world)
                 stats["total"] = len(configs)
@@ -1211,6 +1278,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             phase = str(getattr(getattr(expert, "current_phase", None), "name", ""))
             waypoint = np.asarray(waypoint, dtype=float)
             joint_tol = arm_tol
+            if phase == "OPEN_DOOR" and policy_config.waypoint_tolerance_joint_open is not None:
+                joint_tol = policy_config.waypoint_tolerance_joint_open
             settle = min(policy_config.final_waypoint_settle_steps,
                          getattr(expert.config.policy_config, "max_steps_per_waypoint", 10) - 2)
             if (final and phase not in policy_config.final_waypoint_loose_phases

@@ -188,6 +188,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # Door expert: pulling or pushing the leaf, the arm stayed 0.05-0.09 rad behind (v9/v10 houses 4, 15,
     # 17, 25 and every ablation of house 4) and each lag ended in a replan of the same motion.
     waypoint_tolerance_joint_door: float = 0.10
+    # OPEN_DOOR only (None = waypoint_tolerance_joint_door). Door 0236e... (houses 4, 15, 25, pulled): the wrist
+    # stays 0.11-0.14 rad behind, the leaf opens ~0.02 rad per plan, and 5 timeouts end the expert at 2-9 % open.
+    waypoint_tolerance_joint_open: float | None = None
     final_waypoint_tolerance_joint: float = 0.0275  # last waypoint of a plan: the experts' own tolerance
     final_waypoint_settle_steps: int = 8  # then the loose one; capped below the expert's waypoint cap (pick 10, door 30)
     final_waypoint_loose_phases: tuple[str, ...] = ("OPEN_DOOR",)  # arm lags under the door's load
@@ -263,6 +266,11 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # 4 of 8 chains vs 2 of 25 in v7; v7's 'doorway' contacts may have been the leaf (same root body).
     door_frame_obstacle: bool = False
     door_frame_phases: tuple[str, ...] = ("REACH_PRE_GRASP",)  # v7 arm contacts were here; grasp goes close
+    # The door expert leaves the door it opens out of its cuRobo world (other doors are in it). Pilots j-m: arm
+    # links 2-5 touched that leaf in REACH_PRE_GRASP until 5 waypoint timeouts ended the expert (doors 134711...,
+    # 3b069...; houses 1, 8, 25, 26). On: the doorway's leaves (door_leaf_boxes, handles left out; in a double
+    # doorway also the other leaf) in door_frame_phases.
+    door_leaf_obstacle: bool = False
     door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable
     door_leaf_extra_m: float = 0.08  # handle to far edge of the leaf
 
