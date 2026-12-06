@@ -830,6 +830,13 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 if expert.retry_count > getattr(expert.config.policy_config, "max_planning_reattempts", 3):
                     raise ValueError("Max planning reattempts reached.") from exc
                 expert.retry_count += 1
+                # Closer pregrasp next time (shorter line): the 8 cm stand-off plus the grown slabs left the
+                # arm stretched at the pregrasp, so the line needed the base, and the base was blocked.
+                floor = self.config.policy_config.pick_pregrasp_offset_min_m
+                pick_policy_config = expert.config.policy_config
+                if floor is not None and pick_policy_config.pregrasp_z_offset > floor:
+                    pick_policy_config.pregrasp_z_offset = max(float(floor), pick_policy_config.pregrasp_z_offset - 0.03)
+                    self.pick_result.setdefault("pregrasp_offsets", []).append(pick_policy_config.pregrasp_z_offset)
                 expert.pre_grasp_poses = expert._get_pregrasp_poses()
                 expert.current_phase = type(expert.current_phase).PREGRASP
                 expert.planned_trajectory = None

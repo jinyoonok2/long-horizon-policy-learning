@@ -216,6 +216,7 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_grasp_line_base: bool = True
     pick_grasp_line_base_weight: float = 0.1
     pick_grasp_line_no_upstream: bool = False  # True: fail the phase instead of upstream's unchecked IK
+    pick_pregrasp_offset_min_m: float | None = 0.03  # blocked line -> back to PREGRASP with the offset 3 cm shorter
     pick_grasp_trace: bool = True  # record gripper, object rise/speed and contacts per step from GRASP on
     # Lift test over this many hold steps after the expert is done (0 = MolmoSpaces' one-instant test).
     pick_hold_steps: int = 0
