@@ -30,7 +30,8 @@ exec "$PART_PYTHON" -u -m chain_data.pilot run --plan "$PILOT_RUN/plan.json" --i
 
 
 def apply_overrides(config, overrides):
-    """--set name=value (JSON value): a NavDoorPickChainConfig field, or policy.<field> for ChainPolicyConfig."""
+    """--set name=value (JSON value): a NavDoorPickChainConfig field, policy.<field> (ChainPolicyConfig) or
+    sampler.<field> (NavDoorPickTaskSamplerConfig)."""
     for item in overrides or []:
         name, value = item.split("=", 1)
         value = json.loads(value)
@@ -40,6 +41,9 @@ def apply_overrides(config, overrides):
 
             # policy_config is None without a GPU (plan runs on the login node): check the name only
             target, cls, name = config.policy_config, ChainPolicyConfig, name[len("policy."):]
+        elif name.startswith("sampler."):
+            target, name = config.task_sampler_config, name[len("sampler."):]
+            cls = type(target)
         if name not in cls.model_fields:
             raise KeyError(f"unknown config field {item}")
         if target is not None:
@@ -49,7 +53,7 @@ def apply_overrides(config, overrides):
 def make_config(houses, samples_per_house, output, seed=0, overrides=None):
     from chain_data.config import NavDoorPickChainConfig
 
-    config_fields = [o for o in overrides or [] if not o.startswith("policy.")]
+    config_fields = [o for o in overrides or [] if not o.startswith(("policy.", "sampler."))]
     config = NavDoorPickChainConfig(**{o.split("=", 1)[0]: json.loads(o.split("=", 1)[1]) for o in config_fields})
     config.task_sampler_config.house_inds = list(houses)
     config.task_sampler_config.samples_per_house = samples_per_house
@@ -57,7 +61,7 @@ def make_config(houses, samples_per_house, output, seed=0, overrides=None):
     config.seed = seed
     config.data_split = "train"
     config.output_dir = Path(output)
-    apply_overrides(config, [o for o in overrides or [] if o.startswith("policy.")])
+    apply_overrides(config, [o for o in overrides or [] if o.startswith(("policy.", "sampler."))])
     return config
 
 

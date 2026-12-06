@@ -39,6 +39,37 @@ from chain_data.rooms import HouseRooms
 log = logging.getLogger(__name__)
 
 
+def start_pushes_door(model, data, door_name: str, start_xy) -> bool:
+    """True if the leaf swings away from the start's side of the doorway (the robot pushes it).
+
+    Side: the doorway frame's thin horizontal axis (static geoms of the door's root body); swing: the
+    leaf's collidable geoms' mean position, hinge at 0 vs 0.5 rad.
+    """
+    from molmo_spaces.utils.mj_model_and_data_utils import descendant_geoms, geom_aabb
+
+    from chain_data.policy import static_collision_geoms
+
+    body = model.body(door_name).id
+    static = static_collision_geoms(model)
+    frame = static[model.body_rootid[model.geom_bodyid[static]] == model.body_rootid[body]]
+    center, size = geom_aabb(model, data, [int(g) for g in frame])
+    normal = np.zeros(2)
+    normal[int(np.argmin(size[:2]))] = 1.0
+    hinge = [j for j in range(model.njnt) if model.jnt_bodyid[j] == body][0]
+    leaf = [g for g in descendant_geoms(model, body, visual_only=False)
+            if model.geom_contype[g] or model.geom_conaffinity[g]]
+    scratch = mujoco.MjData(model)
+    scratch.qpos[:] = data.qpos
+    centres = []
+    for angle in (0.0, 0.5):
+        scratch.qpos[model.jnt_qposadr[hinge]] = angle
+        mujoco.mj_kinematics(model, scratch)
+        centres.append(scratch.geom_xpos[leaf, :2].mean(axis=0))
+    side = np.dot(np.asarray(start_xy, dtype=float)[:2] - center[:2], normal)
+    swing = np.dot(centres[1] - centres[0], normal)
+    return bool(side * swing < 0)
+
+
 class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     pickup_types: list[str] = []  # any type, as RBY1 pick data generation
     pick_mass_limit: float = 100.0
@@ -55,6 +86,9 @@ class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     pick_min_noncolliding_grasps: int = 16
     max_pick_objects_per_start: int = 8
     max_chain_start_attempts: int = 30
+    # "push": keep only starts from which the door is pushed (leaf swings away from the start side). j-l:
+    # the door stage passed 20/28 pushed doors and 14/47 pulled ones (planning failures, arm-leaf contact).
+    door_direction: str = "any"
     grasp_check_count: int = 512
 
 
@@ -169,6 +203,10 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
             pair = self.rooms.door_pair(door.name)
             if start_room not in pair:
                 self.rejections["start_not_in_door_room"] += 1
+                continue
+            if self.config.task_sampler_config.door_direction == "push" and not start_pushes_door(
+                    env.current_model, env.current_data, door.name, robot_position[:2]):
+                self.rejections["door_would_be_pulled"] += 1
                 continue
             pick_room = pair[1] if start_room == pair[0] else pair[0]
             target = self._choose_pick_target(env, pick_room, robot_position)
