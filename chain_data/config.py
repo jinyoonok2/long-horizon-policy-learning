@@ -284,6 +284,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # 3b069...; houses 1, 8, 25, 26). On: the doorway's leaves (door_leaf_boxes, handles left out; in a double
     # doorway also the other leaf) in door_frame_phases.
     door_leaf_obstacle: bool = False
+    # Handle side at the door handoff from a reset flag (NavDoorPickTask.refresh_door_opening_side); off: LRL's
+    # refresh, which inverts the side whenever the flag was True at task creation.
+    door_side_from_reset: bool = False
     door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable
     door_leaf_extra_m: float = 0.08  # handle to far edge of the leaf
 

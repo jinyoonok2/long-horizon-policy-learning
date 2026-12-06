@@ -43,6 +43,17 @@ class NavDoorPickTask(NavToDoorOpeningTask):
         super().__init__(env, exp_config)
         self.chain_door_opened = False  # set by the chain expert once the door is verified open
 
+    def refresh_door_opening_side(self) -> None:
+        """policy.door_side_from_reset: LRL's refresh at the door handoff calls check_if_use_flip_side_handle,
+        which builds the handle target with the current flag and answers "flip relative to it", and stores the
+        answer as the absolute flag. A flag set True at task creation therefore turns the gripper to the far
+        side of the leaf. Upstream (OpeningTask) resets the flag to False before the check; same here.
+        """
+        policy_config = getattr(self.config, "policy_config", None)
+        if getattr(policy_config, "door_side_from_reset", False):
+            self._use_other_side_handle = False
+        super().refresh_door_opening_side()
+
     def _create_sensor_suite_from_config(self, exp_config: MlSpacesExpConfig) -> SensorSuite:
         sensors = get_rby1_door_opening_sensors(exp_config)
         # The cuRobo pick expert reads "tcp_pose" (as in MolmoSpaces pick data generation).
