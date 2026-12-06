@@ -363,7 +363,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self._install_door_world(policy)
         return policy
 
-    def _base_slabs(self, in_robot_frame: bool, record: dict, from_floor: bool = False) -> list[dict]:
+    def _base_slabs(self, in_robot_frame: bool, record: dict, from_floor: bool = False,
+                    radius: float | None = None) -> list[dict]:
         policy_config = self.config.policy_config
         model, data = self.task.env.current_model, self.task.env.current_data
         if getattr(self, "_static_geoms_model", None) is not model:
@@ -371,7 +372,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             self._static_geoms_model = model
         cuboids, stats = base_slab_cuboids(
             model, data, self.task.env.robots[0].get_world_pose_tf_mat(), self._static_geoms,
-            policy_config.base_obstacle_radius_m, policy_config.base_obstacle_top_m,
+            policy_config.base_obstacle_radius_m if radius is None else radius, policy_config.base_obstacle_top_m,
             policy_config.base_obstacle_min_height_m, policy_config.base_obstacle_max, in_robot_frame,
             from_floor=from_floor)
         record["base_obstacles"] = stats  # latest planning call
@@ -507,7 +508,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             if policy_config.base_obstacles:
                 try:
                     cuboids += [Cuboid(**c) for c in self._base_slabs(
-                        True, self.pick_result, from_floor=policy_config.pick_base_obstacle_from_floor)]
+                        True, self.pick_result, from_floor=policy_config.pick_base_obstacle_from_floor,
+                        radius=policy_config.pick_base_obstacle_radius_m)]
                 except Exception as exc:  # plan with the server's list; recorded
                     log.exception("[CHAIN] pick base obstacles failed")
                     self.pick_result["base_obstacle_error"] = f"{type(exc).__name__}: {exc}"[:300]

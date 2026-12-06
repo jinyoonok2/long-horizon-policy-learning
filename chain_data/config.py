@@ -226,6 +226,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     base_obstacle_top_m: float = 0.45  # slabs reach from the floor to here (base box top 0.40 m)
     base_obstacle_min_height_m: float = 0.03  # lower geoms (floor, rugs, thresholds) are left out
     pick_base_obstacle_from_floor: bool = True  # pick world (and pick approach check): slabs reach the floor
+    # Pick world only (None = base_obstacle_radius_m). PREGRASP moves the base up to ~0.6 m: u house 17 drove into
+    # the far leg of an L-shaped counter 1.2 m from the start pose, outside the 1 m slab radius.
+    pick_base_obstacle_radius_m: float | None = 1.6
     base_obstacle_max: int = 60  # nearest first
     # Keep every geom the door expert lists (its dict is name-keyed, one geom per object survives).
     # Off: in v8 it grew the world 3x (house 1: ~270 -> 845 cuboids incl. visual geoms, 0.2 m activation)
