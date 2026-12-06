@@ -1330,7 +1330,29 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.nav_policy.goal_override = None
         self._navigation_grid_ready = False
         self._door_pass: dict[str, Any] = {}
+        self.door_grasp: dict[str, Any] = {}
         self._install_nav_turn_guard()
+        self._apply_door_tcp_offset()
+
+    def _apply_door_tcp_offset(self) -> None:
+        """policy.door_tcp_offset_by_asset: grasp depth of the door expert for this episode's door asset."""
+        policy_config = self.config.policy_config
+        if not policy_config.door_tcp_offset_by_asset:
+            return
+        task_config = self.task.exp_config.task_config
+        door = task_config.door_body_name
+        asset = None
+        try:
+            for entry in (self.task.env.current_scene_metadata or {}).get("objects", {}).values():
+                if door in entry.get("name_map", {}).get("bodies", {}):
+                    asset = entry.get("asset_id")
+                    break
+        except Exception as error:  # record and keep the upstream value
+            self.door_grasp = dict(door=door, error=f"{type(error).__name__}: {error}"[:200])
+            return
+        offset = float(policy_config.door_tcp_offset_by_asset.get(asset, policy_config.door_tcp_offset_default))
+        task_config.additional_tcp_offset_distance = offset
+        self.door_grasp = dict(door=door, asset=asset, tcp_offset_m=offset)
 
     def _install_nav_turn_guard(self) -> None:
         """policy.nav_turn_guard: the navigation plan turns the base only where it has room (ChainNavPolicy)."""
@@ -1392,7 +1414,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     stage_entry_step=dict(self.stage_entry_step),
                     door_result=self.door_result, door_world=self.door_world, pick_result=self.pick_result,
                     approach_error=self.approach_error, waypoint_timeouts=self.waypoint_timeouts,
-                    timeout_record_error=self.timeout_record_error, failure_state=self.failure_state)
+                    timeout_record_error=self.timeout_record_error, failure_state=self.failure_state,
+                    door_grasp=self.door_grasp)
 
     def get_info(self) -> dict:
         info = super().get_info()

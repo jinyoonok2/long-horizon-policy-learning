@@ -178,14 +178,14 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     turn_clearance_m: float = 0.50  # static geometry clearance where the base turns (corner circle 0.47 m)
     # Navigation plans turn the base only at points with turn_clearance_m (heading held elsewhere). Chain l:
     # 2/3 door-navigation failures were the in-place turn at the start, next to two walls.
-    nav_turn_guard: bool = False
+    nav_turn_guard: bool = True
     # With nav_turn_guard: hold the heading only until the first point with clearance, then LRL's plan
     # (m/n/o h1 t1: the full guard held a heading off the tangent into a narrow diagonal passage; stuck).
-    nav_turn_guard_start_only: bool = False
+    nav_turn_guard_start_only: bool = True
     # Command the torso to 0 on every step (the experts' cuRobo models assume it there). Off: the noop torso
     # target is the current position, latched at a handoff (l/m door stage: median 0.03 rad when the door
     # passed, 0.05 in door timeouts; pick stage: 0.05 lifted, 0.07-0.13 failed, up to 0.39).
-    torso_hold_zero: bool = False
+    torso_hold_zero: bool = True
     door_max_steps: int = 1000  # cap on door-opening steps (expert recovery loops)
     door_cap_accept_open: bool = False  # at the cap, continue if the door passes the open test
     # Pick: upstream's "closed on nothing -> back to PREGRASP" never counts a retry (chain l house 3: 1512 pick
@@ -198,7 +198,7 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     waypoint_tolerance_joint_door: float = 0.10
     # OPEN_DOOR only (None = waypoint_tolerance_joint_door). Door 0236e... (houses 4, 15, 25, pulled): the wrist
     # stays 0.11-0.14 rad behind, the leaf opens ~0.02 rad per plan, and 5 timeouts end the expert at 2-9 % open.
-    waypoint_tolerance_joint_open: float | None = None
+    waypoint_tolerance_joint_open: float | None = 0.2
     final_waypoint_tolerance_joint: float = 0.0275  # last waypoint of a plan: the experts' own tolerance
     final_waypoint_settle_steps: int = 8  # then the loose one; capped below the expert's waypoint cap (pick 10, door 30)
     final_waypoint_loose_phases: tuple[str, ...] = ("OPEN_DOOR",)  # arm lags under the door's load
@@ -213,7 +213,7 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # robot had followed the leaf 0.5-1.3 m into the pick room, so the pass took it back to the start room and the
     # object plan crossed the doorway again (m houses 17, 19: stuck on the frame). Robots already this far past the
     # doorway centre towards the pick side skip the pass.
-    pass_door_toward_pick: bool = False
+    pass_door_toward_pick: bool = True
     pass_door_through_m: float = 0.45
     pick_only: bool = False  # diagnostic: base starts at the approach pose, only the pick expert runs
     pick_local_world: bool = True  # local cuRobo pick planning gets the obstacles the planner server gets
@@ -247,7 +247,7 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # GRASP's target from the planned pregrasp (TCP at the PREGRASP plan's last waypoint) instead of the TCP where
     # the arm stopped. x: PREGRASP hands over with 0.02-0.03 rad joint error left (1-2 cm at the TCP) and the
     # gripper closed on air, retried and missed again (5/10 failures). Off-plan by more than the cap -> upstream.
-    pick_grasp_from_plan: bool = False
+    pick_grasp_from_plan: bool = True
     pick_grasp_from_plan_cap_m: float = 0.05
     pick_grasp_trace: bool = True  # record gripper, object rise/speed and contacts per step from GRASP on
     # Lift test over this many hold steps after the expert is done (0 = MolmoSpaces' one-instant test).
@@ -284,10 +284,17 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # links 2-5 touched that leaf in REACH_PRE_GRASP until 5 waypoint timeouts ended the expert (doors 134711...,
     # 3b069...; houses 1, 8, 25, 26). On: the doorway's leaves (door_leaf_boxes, handles left out; in a double
     # doorway also the other leaf) in door_frame_phases.
-    door_leaf_obstacle: bool = False
+    door_leaf_obstacle: bool = True
     # Handle side at the door handoff from a reset flag (NavDoorPickTask.refresh_door_opening_side); off: LRL's
     # refresh, which inverts the side whenever the flag was True at task creation.
-    door_side_from_reset: bool = False
+    door_side_from_reset: bool = True
+    # Door expert grasp depth per THOR door asset: task_config.additional_tcp_offset_distance for this episode
+    # (upstream 0.03 m; smaller = grasp point closer to the robot). Pilots r-u: only Doorway_4 and
+    # Doorway_Double_4 (same 20 x 6.7 x 6.7 cm bar handle) put the grasp TCP 2.7 cm inside the robot-side
+    # handle geometry (the other 11 assets within +-1.2 cm); their door stage passed 5/28 vs 70/110.
+    # Empty: upstream value for every door.
+    door_tcp_offset_by_asset: dict[str, float] = {}
+    door_tcp_offset_default: float = 0.03
     door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable
     door_leaf_extra_m: float = 0.08  # handle to far edge of the leaf
 

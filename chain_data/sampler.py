@@ -99,6 +99,9 @@ class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     # trial-1 task in all 20 houses but a different trial-2 task in 10 of 20. True: reseed at every
     # sample_task call from (config seed, house, recorded trials, calls since the last record).
     reseed_each_trial: bool = True
+    # THOR door assets (e.g. "Doorway_4") the chain may use: None = all; exclude_door_assets is applied after it.
+    door_assets: list[str] | None = None
+    exclude_door_assets: list[str] = []
 
 
 class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
@@ -207,6 +210,14 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         rooms = {c["room"] for c in self.pick_candidates}
         return pair is not None and (pair[0] in rooms or pair[1] in rooms)
 
+    @staticmethod
+    def _door_asset(env, door_body_name: str) -> str | None:
+        """THOR door asset id (e.g. Doorway_4) of a doorway body, from the scene metadata name map."""
+        for entry in (env.current_scene_metadata or {}).get("objects", {}).values():
+            if door_body_name in entry.get("name_map", {}).get("bodies", {}):
+                return entry.get("asset_id")
+        return None
+
     def _sample_door_and_place_robot(self, env, door_body_names: list[str]):
         if self.is_house_sampling_complete():
             raise HouseInvalidForTask(f"{self.house_trials[self.current_house_index]} trials recorded "
@@ -219,6 +230,16 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
                 self._write_sampling_summary()
                 raise HouseInvalidForTask(f"floor reaches {extent:.1f} m, beyond the base's {limit} m range")
         doors = [d for d in door_body_names if self._pick_room_has_candidates(d)]
+        include = self.config.task_sampler_config.door_assets
+        exclude = set(self.config.task_sampler_config.exclude_door_assets)
+        if include is not None or exclude:
+            assets = {d: self._door_asset(env, d) for d in doors}
+            kept = [d for d in doors if (include is None or assets[d] in include) and assets[d] not in exclude]
+            if not kept and doors:
+                self.rejections["house_no_door_of_allowed_asset"] += 1
+                self._write_sampling_summary()
+                raise HouseInvalidForTask(f"no door of the allowed assets (doors: {sorted(set(assets.values()))})")
+            doors = kept
         if not doors:
             self.rejections["house_no_door_to_pick_room"] += 1
             self._write_sampling_summary()
