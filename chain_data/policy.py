@@ -84,23 +84,30 @@ def oriented_box_overlaps_base(center, rotation, dims, margin: float = 0.0) -> b
     return True
 
 
-def arm_line_ik(model, data, site_id, joint_ids, limits, target, step_m, damping=0.05, iterations=40,
-                pos_tol=0.002, rot_tol=0.02, final_pos_tol=0.001, max_step_rad=0.2):
-    """Arm joints that move ``site_id`` along a straight line to ``target`` (4x4 world), base and torso fixed.
+def arm_line_ik(model, data, site_id, joint_ids, limits, target, step_m, damping=0.05, iterations=60,
+                pos_tol=0.004, rot_tol=0.02, final_pos_tol=0.002, max_step_rad=0.2, base_joint_ids=None,
+                base_weight=0.1, base_ok=None):
+    """Joints that move ``site_id`` along a straight line to ``target`` (4x4 world); torso fixed.
 
     Damped least squares on a scratch MjData, one solve every ``step_m`` (orientation slerped), each seeded
     by the last, so the path is continuous and stays on the line. cuRobo's GRASP IK (upstream and the
-    earlier line version) also solves the 3 base joints without collision checks and returns the best of
+    earlier line version) solves the 3 base joints without collision checks and returns the best of
     many seeds: u house 15 moved the base 0.28 m into two walls, and line segments jumped 1.2-1.7 rad.
-    Returns (list of joint arrays, info); the list is None when a waypoint does not converge.
+    ``base_joint_ids``: the holonomic base joints (world x, y, yaw) join with weight ``base_weight`` (they
+    move only where the arm alone falls short), and every waypoint's base must pass ``base_ok``.
+    Returns (list of joint arrays: arm, then base if used; info); the list is None on failure.
     """
     from scipy.spatial.transform import Rotation, Slerp
 
     scratch = mujoco.MjData(model)
     scratch.qpos[:] = data.qpos
-    qadr = model.jnt_qposadr[joint_ids]
-    dadr = model.jnt_dofadr[joint_ids]
-    lo, hi = np.asarray(limits, dtype=float)[:, 0], np.asarray(limits, dtype=float)[:, 1]
+    ids = list(joint_ids) + (list(base_joint_ids) if base_joint_ids is not None else [])
+    n_arm = len(joint_ids)
+    qadr, dadr = model.jnt_qposadr[ids], model.jnt_dofadr[ids]
+    limits = np.asarray(limits, dtype=float)
+    lo = np.r_[limits[:, 0], np.full(len(ids) - n_arm, -np.inf)]
+    hi = np.r_[limits[:, 1], np.full(len(ids) - n_arm, np.inf)]
+    weight = np.r_[np.ones(n_arm), np.full(len(ids) - n_arm, float(base_weight))]
 
     def site_pose():
         mujoco.mj_kinematics(model, scratch)
@@ -113,7 +120,7 @@ def arm_line_ik(model, data, site_id, joint_ids, limits, target, step_m, damping
     slerp = Slerp([0.0, 1.0], Rotation.from_matrix(np.stack([start_r, target[:3, :3]])))
     jacp, jacr = np.zeros((3, model.nv)), np.zeros((3, model.nv))
     q = scratch.qpos[qadr].copy()
-    path, info = [], dict(segments=count, distance_m=round(distance, 4))
+    path, info = [], dict(segments=count, distance_m=round(distance, 4), base=base_joint_ids is not None)
     for k in range(1, count + 1):
         goal_p = start_p + (target[:3, 3] - start_p) * k / count
         goal_r = slerp([k / count]).as_matrix()[0]
@@ -126,7 +133,7 @@ def arm_line_ik(model, data, site_id, joint_ids, limits, target, step_m, damping
             mujoco.mj_comPos(model, scratch)
             mujoco.mj_jacSite(model, scratch, jacp, jacr, site_id)
             jac = np.vstack([jacp[:, dadr], jacr[:, dadr]])
-            dq = jac.T @ np.linalg.solve(jac @ jac.T + damping ** 2 * np.eye(6), error)
+            dq = weight * (jac.T @ np.linalg.solve((jac * weight) @ jac.T + damping ** 2 * np.eye(6), error))
             dq *= min(1.0, max_step_rad / max(1e-9, float(np.max(np.abs(dq)))))
             q = np.clip(q + dq, lo, hi)
             scratch.qpos[qadr] = q
@@ -135,7 +142,12 @@ def arm_line_ik(model, data, site_id, joint_ids, limits, target, step_m, damping
             info.update(failed_segment=k, pos_error=round(float(np.linalg.norm(goal_p - p)), 4),
                         rot_error=round(float(np.linalg.norm(Rotation.from_matrix(goal_r @ r.T).as_rotvec())), 4))
             return None, info
+        if base_ok is not None and len(ids) > n_arm and not base_ok(q[n_arm:]):
+            info.update(failed_segment=k, base_collision=np.round(q[n_arm:], 3).tolist())
+            return None, info
         path.append(q.copy())
+    if len(ids) > n_arm:
+        info["base_shift_m"] = round(float(np.linalg.norm(path[-1][n_arm:n_arm + 2] - data.qpos[qadr][n_arm:n_arm + 2])), 4)
     return path, info
 
 
@@ -217,7 +229,7 @@ def doorway_gap(model, data, center, normal, half_depth, z0, z_lo=0.03, z_hi=1.6
 
 
 def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_count, in_robot_frame=True,
-                      margin: float = 0.0, from_floor: bool = False):
+                      margin: float = 0.0, from_floor: bool = False, inflate: float = 0.0):
     """Static geometry next to the robot as cuRobo cuboids from the floor to ``top`` above the base.
 
     The door expert's cuRobo world has walls (one geom per wall body survives its name-keyed dict),
@@ -239,7 +251,7 @@ def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_
     xy, z0 = base_tf[:2, 3], float(base_tf[2, 3])
     world_to_base = np.linalg.inv(base_tf)
     near = geoms[np.linalg.norm(data.geom_xpos[geoms, :2] - xy, axis=1) <= radius + model.geom_rbound[geoms]]
-    kept, dropped = [], []
+    kept, dropped, inflated = [], [], []
     for geom in near:
         center, size = geom_aabb(model, data, [int(geom)])
         lo, hi = center - size / 2, center + size / 2
@@ -257,6 +269,14 @@ def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_
         if oriented_box_overlaps_base(box_tf[:3, 3], box_tf[:3, :3], hi - lo, margin):
             dropped.append(model.body(int(model.body_rootid[model.geom_bodyid[geom]])).name)
             continue
+        for grow in (inflate, inflate / 2) if inflate > 0 else ():
+            # x-y growth for the sphere model's gaps at the base box corners (grown spheres: 5 cm at
+            # z 0.14, 8-9 cm at z 0.03 and 0.26); less, then none, where it would reach the base now.
+            grown = np.r_[grow, grow, 0.0]
+            if not oriented_box_overlaps_base(box_tf[:3, 3], box_tf[:3, :3], hi - lo + 2 * grown, 0.01):
+                lo, hi = lo - grown, hi + grown
+                inflated.append(grow)
+                break
         kept.append((gap, int(geom), lo, hi))
     kept.sort(key=lambda k: k[0])
     cuboids = []
@@ -269,6 +289,8 @@ def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_
                             dims=(hi - lo).tolist()))
     stats = dict(slabs=len(cuboids), candidates=len(kept), dropped_overlap=len(dropped),
                  dropped_bodies=sorted(set(dropped))[:6])
+    if inflate > 0:
+        stats.update(inflated_full=sum(g == inflate for g in inflated), inflated_half=sum(g < inflate for g in inflated))
     return cuboids, stats
 
 
@@ -364,7 +386,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         return policy
 
     def _base_slabs(self, in_robot_frame: bool, record: dict, from_floor: bool = False,
-                    radius: float | None = None) -> list[dict]:
+                    radius: float | None = None, inflate: float = 0.0) -> list[dict]:
         policy_config = self.config.policy_config
         model, data = self.task.env.current_model, self.task.env.current_data
         if getattr(self, "_static_geoms_model", None) is not model:
@@ -374,7 +396,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             model, data, self.task.env.robots[0].get_world_pose_tf_mat(), self._static_geoms,
             policy_config.base_obstacle_radius_m if radius is None else radius, policy_config.base_obstacle_top_m,
             policy_config.base_obstacle_min_height_m, policy_config.base_obstacle_max, in_robot_frame,
-            from_floor=from_floor)
+            from_floor=from_floor, inflate=inflate)
         record["base_obstacles"] = stats  # latest planning call
         record.setdefault("base_obstacles_first", stats)
         record["base_obstacle_calls"] = record.get("base_obstacle_calls", 0) + 1
@@ -509,7 +531,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 try:
                     cuboids += [Cuboid(**c) for c in self._base_slabs(
                         True, self.pick_result, from_floor=policy_config.pick_base_obstacle_from_floor,
-                        radius=policy_config.pick_base_obstacle_radius_m)]
+                        radius=policy_config.pick_base_obstacle_radius_m,
+                        inflate=policy_config.pick_base_slab_inflate_m)]
                 except Exception as exc:  # plan with the server's list; recorded
                     log.exception("[CHAIN] pick base obstacles failed")
                     self.pick_result["base_obstacle_error"] = f"{type(exc).__name__}: {exc}"[:300]
@@ -720,29 +743,90 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
         def solve_line_dls(target_pose, phase):
             env = expert.task.env
-            arm = env.current_robot.robot_view.get_move_group(f"{expert.arm_side}_arm")
-            path, record = arm_line_ik(env.current_model, env.current_data, arm._ee_site_id, arm._joint_ids,
-                                       arm.joint_pos_limits, target_pose, float(step_m))
+            model, data = env.current_model, env.current_data
+            robot_view = env.current_robot.robot_view
+            arm = robot_view.get_move_group(f"{expert.arm_side}_arm")
+            path, record = arm_line_ik(model, data, arm._ee_site_id, arm._joint_ids, arm.joint_pos_limits,
+                                       target_pose, float(step_m))
+            if path is None and self.config.policy_config.pick_grasp_line_base:
+                # The arm alone falls short (pregrasp 8 cm back leaves it nearly stretched): let the base
+                # join, checked against the static slabs with the exact base box at every waypoint.
+                base_group = robot_view.get_move_group("base")
+                base_ok = self._base_clear_fn()
+                path, with_base = arm_line_ik(model, data, arm._ee_site_id, arm._joint_ids, arm.joint_pos_limits,
+                                              target_pose, float(step_m), base_joint_ids=base_group._joint_ids,
+                                              base_weight=self.config.policy_config.pick_grasp_line_base_weight,
+                                              base_ok=base_ok)
+                record = dict(arm_only=record, **with_base)
             record["phase"] = phase
-            jumps = [float(np.max(np.abs(b - a))) for a, b in zip([arm.joint_pos] + (path or [])[:-1], path or [])]
+            n_arm = len(arm._joint_ids)
+            arms = [q[:n_arm] for q in path or []]
+            jumps = [float(np.max(np.abs(b - a))) for a, b in zip([arm.joint_pos] + arms[:-1], arms)]
             if path is not None and max(jumps) > max_jump:
                 record["jump"] = round(max(jumps), 3)
                 path = None
             if path is None:  # upstream (cuRobo IK, base free); record how far it moves the base
                 record["fallback"] = True
                 self.pick_result.setdefault("straight_grasp", []).append(record)
+                if self.config.policy_config.pick_grasp_line_no_upstream:
+                    raise ValueError(f"Could not solve {phase} line (arm and base)")
                 original(target_pose)
-                base = np.asarray(expert.planned_trajectory, dtype=float)[:, :2]
-                record["fallback_base_shift_m"] = round(float(np.max(np.linalg.norm(base - base[0], axis=1))), 3)
+                base = np.asarray(expert.planned_trajectory, dtype=float)[:, :3]
+                record["fallback_base_shift_m"] = round(float(np.max(np.linalg.norm(base[:, :2] - base[0, :2], axis=1))), 3)
+                if self.config.policy_config.pick_grasp_line_base:
+                    base_ok = self._base_clear_fn()
+                    hits = [i for i, b in enumerate(base) if np.linalg.norm(b[:2] - base[0, :2]) > 0.005 and not base_ok(b)]
+                    if hits:  # world (x, y, yaw) after _transform_traj_to_world_frame
+                        record["fallback_base_collision_at"] = hits[0]
+                        expert.planned_trajectory = None
+                        raise ValueError(f"Could not solve {phase} without driving the base into static geometry")
                 return
+            start = np.asarray(env.robots[0].get_world_pose_tf_mat(), dtype=float)
+            inverse = np.linalg.inv(start)
+
+            def relative(q):
+                if len(q) == n_arm:
+                    return np.zeros(3)
+                x, y, yaw = q[n_arm:n_arm + 3]
+                pose = np.eye(4)
+                pose[:2, 3] = x, y
+                pose[2, 3] = start[2, 3]
+                pose[:2, :2] = [[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]]
+                rel = inverse @ pose
+                return np.array([rel[0, 3], rel[1, 3], np.arctan2(rel[1, 0], rel[0, 0])])
+
             config = np.concatenate([np.zeros(3), arm.joint_pos])
-            trajectory = [config.tolist()] + [np.concatenate([np.zeros(3), q]).tolist() for q in path]
+            trajectory = [config.tolist()] + [np.concatenate([relative(q), q[:n_arm]]).tolist() for q in path]
             expert._transform_traj_to_world_frame(trajectory)
             expert.planned_trajectory = trajectory
             record["max_jump"] = round(max(jumps), 3)
             self.pick_result.setdefault("straight_grasp", []).append(record)
 
         expert.solve_ik = solve_ik
+
+    def _base_clear_fn(self):
+        """(x, y, yaw) -> True if the base box keeps 2 cm from every static slab near the current pose."""
+        policy_config = self.config.policy_config
+        env = self.task.env
+        model, data = env.current_model, env.current_data
+        if getattr(self, "_static_geoms_model", None) is not model:
+            self._static_geoms, self._static_geoms_model = static_collision_geoms(model), model
+        start = np.asarray(env.robots[0].get_world_pose_tf_mat(), dtype=float)
+        radius = policy_config.pick_base_obstacle_radius_m or policy_config.base_obstacle_radius_m
+        slabs, _ = base_slab_cuboids(model, data, start, self._static_geoms, radius, policy_config.base_obstacle_top_m,
+                                     policy_config.base_obstacle_min_height_m, policy_config.base_obstacle_max,
+                                     in_robot_frame=False, from_floor=True)
+        centres = np.array([c["pose"][:3] for c in slabs]).reshape(-1, 3)
+        dims = np.array([c["dims"] for c in slabs]).reshape(-1, 3)
+        z0 = float(start[2, 3])
+
+        def clear(base):
+            x, y, yaw = (float(v) for v in base[:3])
+            rot = np.array([[np.cos(yaw), -np.sin(yaw), 0.0], [np.sin(yaw), np.cos(yaw), 0.0], [0.0, 0.0, 1.0]])
+            local = (centres - np.array([x, y, z0])) @ rot  # slab centres in the base frame
+            return not any(oriented_box_overlaps_base(c, rot.T, d, 0.02) for c, d in zip(local, dims))
+
+        return clear
 
     def _object_contact_counts(self) -> tuple[int, int, float]:
         """Contacts of the target with the robot and with anything else; deepest robot contact (m)."""

@@ -211,6 +211,11 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # "dls": the line (GRASP and the vertical lift) by damped least squares on the arm joints only (base and
     # torso fixed); "curobo": cuRobo IK per segment (base joints free, no collision check). Upstream on failure.
     pick_grasp_line_solver: str = "dls"
+    # dls: if the arm alone falls short, the base joins (weight below; exact base box vs static slabs at every
+    # waypoint). v: 7/15 trials fell back to upstream, which moved the base 5-23 cm unchecked (objects launched).
+    pick_grasp_line_base: bool = True
+    pick_grasp_line_base_weight: float = 0.1
+    pick_grasp_line_no_upstream: bool = False  # True: fail the phase instead of upstream's unchecked IK
     pick_grasp_trace: bool = True  # record gripper, object rise/speed and contacts per step from GRASP on
     # Lift test over this many hold steps after the expert is done (0 = MolmoSpaces' one-instant test).
     pick_hold_steps: int = 0
@@ -229,6 +234,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # Pick world only (None = base_obstacle_radius_m). PREGRASP moves the base up to ~0.6 m: u house 17 drove into
     # the far leg of an L-shaped counter 1.2 m from the start pose, outside the 1 m slab radius.
     pick_base_obstacle_radius_m: float | None = 1.6
+    # Pick world slabs grown in x-y (half, then none, where that would reach the base at the start). The grown base
+    # spheres leave the base box corners 5-9 cm uncovered; u houses 17/22 pushed the base 6 cm into counters.
+    pick_base_slab_inflate_m: float = 0.05
     base_obstacle_max: int = 60  # nearest first
     # Keep every geom the door expert lists (its dict is name-keyed, one geom per object survives).
     # Off: in v8 it grew the world 3x (house 1: ~270 -> 845 cuboids incl. visual geoms, 0.2 m activation)
