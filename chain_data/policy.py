@@ -58,6 +58,61 @@ def box_overlaps_base(pose7, dims, margin: float = 0.0) -> bool:
                 and np.all(points.min(0) < np.asarray(BASE_BOX_HI) + margin))
 
 
+def arm_line_ik(model, data, site_id, joint_ids, limits, target, step_m, damping=0.05, iterations=40,
+                pos_tol=0.002, rot_tol=0.02, final_pos_tol=0.001, max_step_rad=0.2):
+    """Arm joints that move ``site_id`` along a straight line to ``target`` (4x4 world), base and torso fixed.
+
+    Damped least squares on a scratch MjData, one solve every ``step_m`` (orientation slerped), each seeded
+    by the last, so the path is continuous and stays on the line. cuRobo's GRASP IK (upstream and the
+    earlier line version) also solves the 3 base joints without collision checks and returns the best of
+    many seeds: u house 15 moved the base 0.28 m into two walls, and line segments jumped 1.2-1.7 rad.
+    Returns (list of joint arrays, info); the list is None when a waypoint does not converge.
+    """
+    from scipy.spatial.transform import Rotation, Slerp
+
+    scratch = mujoco.MjData(model)
+    scratch.qpos[:] = data.qpos
+    qadr = model.jnt_qposadr[joint_ids]
+    dadr = model.jnt_dofadr[joint_ids]
+    lo, hi = np.asarray(limits, dtype=float)[:, 0], np.asarray(limits, dtype=float)[:, 1]
+
+    def site_pose():
+        mujoco.mj_kinematics(model, scratch)
+        return scratch.site_xpos[site_id].copy(), scratch.site_xmat[site_id].reshape(3, 3).copy()
+
+    start_p, start_r = site_pose()
+    target = np.asarray(target, dtype=float)
+    distance = float(np.linalg.norm(target[:3, 3] - start_p))
+    count = max(1, int(np.ceil(distance / float(step_m))))
+    slerp = Slerp([0.0, 1.0], Rotation.from_matrix(np.stack([start_r, target[:3, :3]])))
+    jacp, jacr = np.zeros((3, model.nv)), np.zeros((3, model.nv))
+    q = scratch.qpos[qadr].copy()
+    path, info = [], dict(segments=count, distance_m=round(distance, 4))
+    for k in range(1, count + 1):
+        goal_p = start_p + (target[:3, 3] - start_p) * k / count
+        goal_r = slerp([k / count]).as_matrix()[0]
+        tol = final_pos_tol if k == count else pos_tol
+        for _ in range(iterations):
+            p, r = site_pose()
+            error = np.concatenate([goal_p - p, Rotation.from_matrix(goal_r @ r.T).as_rotvec()])
+            if np.linalg.norm(error[:3]) < tol and np.linalg.norm(error[3:]) < rot_tol:
+                break
+            mujoco.mj_comPos(model, scratch)
+            mujoco.mj_jacSite(model, scratch, jacp, jacr, site_id)
+            jac = np.vstack([jacp[:, dadr], jacr[:, dadr]])
+            dq = jac.T @ np.linalg.solve(jac @ jac.T + damping ** 2 * np.eye(6), error)
+            dq *= min(1.0, max_step_rad / max(1e-9, float(np.max(np.abs(dq)))))
+            q = np.clip(q + dq, lo, hi)
+            scratch.qpos[qadr] = q
+        else:
+            p, r = site_pose()
+            info.update(failed_segment=k, pos_error=round(float(np.linalg.norm(goal_p - p)), 4),
+                        rot_error=round(float(np.linalg.norm(Rotation.from_matrix(goal_r @ r.T).as_rotvec())), 4))
+            return None, info
+        path.append(q.copy())
+    return path, info
+
+
 def static_clearance(model, data, geoms, xy, z0, top, min_height, search: float = 1.0) -> float:
     """Distance (x, y) from ``xy`` to the nearest static geometry at base height, capped at ``search``."""
     from molmo_spaces.utils.mj_model_and_data_utils import geom_aabb
@@ -607,7 +662,10 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         max_jump = float(self.config.policy_config.pick_grasp_straight_max_jump_rad)
 
         def solve_ik(target_pose):
-            if str(getattr(getattr(expert, "current_phase", None), "name", "")) != "GRASP":
+            phase = str(getattr(getattr(expert, "current_phase", None), "name", ""))
+            if self.config.policy_config.pick_grasp_line_solver == "dls" and phase in ("GRASP", "LIFT"):
+                return solve_line_dls(target_pose, phase)
+            if phase != "GRASP":
                 return original(target_pose)
             robot_view = expert.task.env.current_robot.robot_view
             start = np.array(robot_view.get_move_group(f"{expert.arm_side}_gripper").leaf_frame_to_world, dtype=float)
@@ -630,6 +688,30 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 config = joint
             expert._transform_traj_to_world_frame(trajectory)
             expert.planned_trajectory = trajectory
+            self.pick_result.setdefault("straight_grasp", []).append(record)
+
+        def solve_line_dls(target_pose, phase):
+            env = expert.task.env
+            arm = env.current_robot.robot_view.get_move_group(f"{expert.arm_side}_arm")
+            path, record = arm_line_ik(env.current_model, env.current_data, arm._ee_site_id, arm._joint_ids,
+                                       arm.joint_pos_limits, target_pose, float(step_m))
+            record["phase"] = phase
+            jumps = [float(np.max(np.abs(b - a))) for a, b in zip([arm.joint_pos] + (path or [])[:-1], path or [])]
+            if path is not None and max(jumps) > max_jump:
+                record["jump"] = round(max(jumps), 3)
+                path = None
+            if path is None:  # upstream (cuRobo IK, base free); record how far it moves the base
+                record["fallback"] = True
+                self.pick_result.setdefault("straight_grasp", []).append(record)
+                original(target_pose)
+                base = np.asarray(expert.planned_trajectory, dtype=float)[:, :2]
+                record["fallback_base_shift_m"] = round(float(np.max(np.linalg.norm(base - base[0], axis=1))), 3)
+                return
+            config = np.concatenate([np.zeros(3), arm.joint_pos])
+            trajectory = [config.tolist()] + [np.concatenate([np.zeros(3), q]).tolist() for q in path]
+            expert._transform_traj_to_world_frame(trajectory)
+            expert.planned_trajectory = trajectory
+            record["max_jump"] = round(max(jumps), 3)
             self.pick_result.setdefault("straight_grasp", []).append(record)
 
         expert.solve_ik = solve_ik
@@ -878,6 +960,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self._pick_policy = None
         self._pick_support_name = None
         self._pick_gripper_command = None
+        self._pick_hold_targets: dict[str, np.ndarray] = {}
         self.stage_steps: dict[str, int] = {}
         self.stage_entry_step: dict[str, int] = {}
         self.failure_stage: str | None = None
@@ -1483,6 +1566,11 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 # finger motor, so the grasped object loses its grip for that step (r house 3: robot contacts 0).
                 action = {**action, key: self._pick_gripper_command}
                 self.pick_result["gripper_filled"] = self.pick_result.get("gripper_filled", 0) + 1
+            for group in (f"{arm}_arm", "torso"):
+                if group in action:  # a real command, not the noop (current joint position)
+                    target = np.asarray(action[group], dtype=float)
+                    if not np.array_equal(target, self.robot_view.get_move_group(group).noop_ctrl):
+                        self._pick_hold_targets[group] = target.copy()
         try:
             self._trace_grasp(self._pick_policy, action)
         except Exception as exc:  # diagnostics must not end the chain
@@ -1494,7 +1582,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 if not hold:
                     self.pick_result["lifted_instant"] = bool(self.task.object_lifted())
                 robot, other, _ = self._object_contact_counts()
-                hold.append([int(self.task.num_steps_taken()), self._object_rise(), robot, other])
+                tcp_z = float(self.robot_view.get_move_group(f"{arm}_arm").leaf_frame_to_world[2, 3])
+                hold.append([int(self.task.num_steps_taken()), self._object_rise(), robot, other, round(tcp_z, 4)])
                 if len(hold) <= hold_steps:
                     return self._hold_action(arm)
                 lifted = self._held(hold)
@@ -1517,6 +1606,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         action = self.robot_view.get_noop_ctrl_dict()
         close = self.config.policy_config.pick_gripper_close_command
         action[f"{arm}_gripper"] = np.array([100.0 if close is None else float(close)])
+        if self.config.policy_config.pick_hold_latch_arm:
+            action.update({group: target.copy() for group, target in self._pick_hold_targets.items()})
         return action
 
     def _held(self, hold: list) -> bool:

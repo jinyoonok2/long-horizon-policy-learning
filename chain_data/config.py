@@ -208,6 +208,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # GRASP approach as a straight line (IK every step, seeded by the last); None = upstream joint interpolation.
     pick_grasp_straight_step_m: float | None = None
     pick_grasp_straight_max_jump_rad: float = 0.5  # larger joint jump between line IKs: fall back to upstream
+    # "dls": the line (GRASP and the vertical lift) by damped least squares on the arm joints only (base and
+    # torso fixed); "curobo": cuRobo IK per segment (base joints free, no collision check). Upstream on failure.
+    pick_grasp_line_solver: str = "dls"
     pick_grasp_trace: bool = True  # record gripper, object rise/speed and contacts per step from GRASP on
     # Lift test over this many hold steps after the expert is done (0 = MolmoSpaces' one-instant test).
     pick_hold_steps: int = 0
@@ -215,6 +218,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_gripper_close_command: float | None = None
     # Keep sending the last pick gripper command when the expert returns {} (phase changes); the noop is 0 N.
     pick_persist_gripper: bool = True
+    # Hold steps keep the arm/torso at the expert's last commanded targets. The noop target is the current
+    # joint position, re-taken every step, so a loaded arm sinks (u house 4: object 3.8 -> 2.6 cm in 5 steps).
+    pick_hold_latch_arm: bool = True
     base_obstacles: bool = True  # static geometry at base height near the robot in both experts' worlds
     base_obstacle_radius_m: float = 1.0  # from the base centre to the geom's box (x, y)
     base_obstacle_top_m: float = 0.45  # slabs reach from the floor to here (base box top 0.40 m)
