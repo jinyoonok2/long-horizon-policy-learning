@@ -1527,9 +1527,11 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         return False
 
     def _doorway_axes(self) -> tuple[np.ndarray, np.ndarray, float]:
-        """Centre (x, y), unit normal pointing away from the robot, and width of the opened doorway.
+        """Centre (x, y), unit normal, and width of the opened doorway.
 
         From the static geoms of the door's root body (frame posts and header; leaf and handle move).
+        The normal points away from the robot, or with policy.pass_door_toward_pick towards the pick
+        approach pose (the robot can already be through: a pushed door).
         """
         from molmo_spaces.utils.mj_model_and_data_utils import geom_aabb
 
@@ -1545,7 +1547,11 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         thin = int(np.argmin(size[:2]))
         normal = np.zeros(2)
         normal[thin] = 1.0
-        if np.dot(self._base_xy_yaw()[0] - center[:2], normal) > 0:
+        approach = getattr(self.config.task_config, "pick_approach_pose", None)
+        if self.config.policy_config.pass_door_toward_pick and approach is not None:
+            if np.dot(np.asarray(approach, dtype=float)[:2] - center[:2], normal) < 0:
+                normal = -normal
+        elif np.dot(self._base_xy_yaw()[0] - center[:2], normal) > 0:
             normal = -normal
         return center[:2], normal, float(size[1 - thin])
 
@@ -1587,6 +1593,11 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     record["offset_m"] = offset
                     break
             record.update(center=np.round(center, 3).tolist(), normal=normal.tolist(), width_m=round(width, 3))
+            through = float(np.dot(self._base_xy_yaw()[0] - center, normal))
+            record["robot_along_normal_m"] = round(through, 3)
+            if policy_config.pass_door_toward_pick and through >= policy_config.pass_door_through_m:
+                record["skipped"] = "already_through"  # pushed the door and followed it into the pick room
+                return False
             if entry is None:
                 record["skipped"] = "entry_or_exit_not_free"
                 return False

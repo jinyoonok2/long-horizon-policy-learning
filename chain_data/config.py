@@ -201,6 +201,12 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pass_door_step_m: float = 0.06
     pass_door_max_steps: int = 120
     pass_door_gap: bool = True  # cross through the middle of the free gap (double doors: other leaf closed)
+    # Cross towards the pick approach pose (off: away from the robot). Pilots j-m: after 27 of 30 pushed doors the
+    # robot had followed the leaf 0.5-1.3 m into the pick room, so the pass took it back to the start room and the
+    # object plan crossed the doorway again (m houses 17, 19: stuck on the frame). Robots already this far past the
+    # doorway centre towards the pick side skip the pass.
+    pass_door_toward_pick: bool = False
+    pass_door_through_m: float = 0.45
     pick_only: bool = False  # diagnostic: base starts at the approach pose, only the pick expert runs
     pick_local_world: bool = True  # local cuRobo pick planning gets the obstacles the planner server gets
     pick_support_per_geom: bool = True  # support as one AABB per geom (body AABB fills the space under a top)
