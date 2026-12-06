@@ -1808,6 +1808,18 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             return self._done_action(chain_success=True)
         return action
 
+    def _done_action(self, **metadata) -> dict:
+        """LRL's done action (noop controls) with the gripper kept closed after a successful pick.
+
+        Chain l: three chains lifted the object (hold test passed, task success True on every hold step),
+        then the done step's noop gripper (0 N) let go and the episode's final judge_success read False.
+        """
+        action = super()._done_action(**metadata)
+        policy = getattr(self, "_pick_policy", None)
+        if policy is not None and (getattr(self, "pick_result", None) or {}).get("lifted"):
+            action.update(self._hold_action(policy.arm_side))
+        return action
+
     def _hold_action(self, arm: str) -> dict:
         """Keep the arm where it is and the gripper closed (the noop gripper command is 0 N)."""
         action = self.robot_view.get_noop_ctrl_dict()

@@ -206,8 +206,13 @@ def summary(args):
     for s in sampling:
         rejections.update(s["rejections"])
     disk = sum(p.stat().st_size for p in output.rglob("*") if p.suffix in (".h5", ".mp4"))  # frames are mp4
+    # Done with the pick's hold test passed: counts chains whose final step released the object (before the
+    # done-action fix, chain l) and agrees with "successes" after it.
+    held = sum((t.get("chain") or {}).get("stage_reached") == "done" and not (t.get("chain") or {}).get("failure_stage")
+               and bool(((t.get("chain") or {}).get("pick_result") or {}).get("lifted")) for t in trials)
     report = dict(houses_finished=sum(h["status"] == "finished" for h in houses), houses_reported=len(houses),
-                  chains=len(trials), successes=sum(t["success"] for t in trials), outcome=dict(stages),
+                  chains=len(trials), successes=sum(t["success"] for t in trials), successes_hold_test=held,
+                  outcome=dict(stages),
                   stage_reached=dict(reached), sampling=dict(rejections),
                   steps=[t.get("steps") for t in trials], data_gb=round(disk / 1e9, 2),
                   mb_per_chain=round(disk / 1e6 / max(len(trials), 1), 1),
