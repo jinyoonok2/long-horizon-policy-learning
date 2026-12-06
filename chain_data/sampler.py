@@ -94,6 +94,11 @@ class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     # floor reaches 32.5 m and its chains stuck at y = 25.000 (j, k, l, n, r). Houses whose floor polygons
     # reach beyond this are skipped (4 of 172 cached train houses). None: no check.
     max_floor_coordinate_m: float | None = None
+    # MolmoSpaces seeds the global RNGs once per sampler; the rollout then draws from the same RNGs. So the
+    # task of trial 2 depended on how trial 1 ran: pilots r and t (same seed, same code) drew the same
+    # trial-1 task in all 20 houses but a different trial-2 task in 10 of 20. True: reseed at every
+    # sample_task call from (config seed, house, recorded trials, calls since the last record).
+    reseed_each_trial: bool = True
 
 
 class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
@@ -104,6 +109,22 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         self.rejections: Counter[str] = Counter()
         self.trial_index = 0
         self.house_trials: Counter[int] = Counter()
+        self.sample_calls: Counter[tuple] = Counter()
+
+    def sample_task(self, force_advance_scene=False, house_index=None, variant: str = "ceiling"):
+        """Reseed first (sampler.reseed_each_trial), so a trial's task does not depend on earlier rollouts.
+
+        The seed depends on the recorded trials of the house and on the sampling calls since the last
+        record, so a rejected draw is followed by a different one, and the same plan draws the same tasks.
+        """
+        if self.config.task_sampler_config.reseed_each_trial and self.config.seed is not None:
+            house = self.current_house_index if house_index is None else house_index
+            key = (-1 if house is None else int(house), self.house_trials[house])
+            self.sample_calls[key] += 1
+            entropy = [int(self.config.seed), key[0] + 1, key[1], self.sample_calls[key]]
+            self.seed_task_sampling(int(np.random.SeedSequence(entropy).generate_state(1)[0] % 2**31))
+        return super().sample_task(force_advance_scene=force_advance_scene, house_index=house_index,
+                                   variant=variant)
 
     def is_house_sampling_complete(self, house_index: int | None = None) -> bool:
         """True once samples_per_house trials are recorded for the house (LRL runner stop hook).
