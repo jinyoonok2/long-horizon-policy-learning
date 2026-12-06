@@ -179,6 +179,10 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # Navigation plans turn the base only at points with turn_clearance_m (heading held elsewhere). Chain l:
     # 2/3 door-navigation failures were the in-place turn at the start, next to two walls.
     nav_turn_guard: bool = False
+    # Command the torso to 0 on every step (the experts' cuRobo models assume it there). Off: the noop torso
+    # target is the current position, latched at a handoff (l/m door stage: median 0.03 rad when the door
+    # passed, 0.05 in door timeouts; pick stage: 0.05 lifted, 0.07-0.13 failed, up to 0.39).
+    torso_hold_zero: bool = False
     door_max_steps: int = 1000  # cap on door-opening steps (expert recovery loops)
     # Pick: upstream's "closed on nothing -> back to PREGRASP" never counts a retry (chain l house 3: 1512 pick
     # steps to the horizon). Lifted picks so far took at most 300 steps (95 picks, u-y and l).

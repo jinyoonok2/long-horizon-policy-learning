@@ -2031,6 +2031,16 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
     # ---- main ---------------------------------------------------------------------------
     def get_action(self, observation):
+        action = self._stage_action(observation)
+        if self.config.policy_config.torso_hold_zero and isinstance(action, dict):
+            # Both experts' cuRobo models lock torso_0..5 at 0 (rby1m_*_arm_holobase.yml), but the noop
+            # dicts (LRL handoffs, retract, done) command the torso to wherever it is, so a sway while
+            # driving became the held target (chain m house 20: torso_0 0.09 rad, gripper 6 cm below
+            # the planned door-knob grasp, ten misses until the door cap).
+            action["torso"] = np.zeros(len(self.robot_view.get_move_group("torso").joint_pos))
+        return action
+
+    def _stage_action(self, observation):
         self._count()
         if self.config.policy_config.pick_only and self.stage == ChainStage.NAVIGATE_DOOR:
             return self._start_pick_only()
