@@ -201,7 +201,10 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # offset + 1 cm in joint-interpolated steps) and house 4's vase still held the pregrasp in its AABB.
     pick_pregrasp_offset_m: float | None = None
     pick_drop_start_penetrations: bool = True  # cuboids the start spheres already penetrate are left out
-    pick_start_penetration_m: float = 0.002
+    # Left out when deeper than this (negative: also when this close). cuRobo has no sphere buffer and rejects any
+    # penetration: w houses 15/16/28 replanned after a missed grasp with fingers 0.3-2 mm into the target's boxes
+    # and every PREGRASP batch ended INVALID_START_STATE_WORLD_COLLISION (TRAJOPT_FAIL).
+    pick_start_penetration_m: float = -0.001
     # LIFT is only the reversed GRASP (3 cm back along the approach axis); then this far straight up. None = upstream.
     pick_vertical_lift_m: float | None = None
     pick_lift_skip_retreat: bool = False  # with the vertical lift: straight up right after the grasp, no retreat
