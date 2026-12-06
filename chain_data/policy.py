@@ -136,7 +136,7 @@ def doorway_gap(model, data, center, normal, half_depth, z0, z_lo=0.03, z_hi=1.6
 
 
 def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_count, in_robot_frame=True,
-                      margin: float = 0.0):
+                      margin: float = 0.0, from_floor: bool = False):
     """Static geometry next to the robot as cuRobo cuboids from the floor to ``top`` above the base.
 
     The door expert's cuRobo world has walls (one geom per wall body survives its name-keyed dict),
@@ -145,6 +145,10 @@ def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_
     both planned the base into doorways, walls and drawers (pilot v7). Each geom's world AABB is
     clipped to base height (arms and torso are higher, so their planning is unchanged); slabs that
     already overlap the base box are dropped (the start would be in collision) and counted.
+    ``from_floor``: each slab reaches down to the floor. A geom that starts above the floor but below
+    the base top still blocks the base box; clipped, a bed's 0.3-0.6 m mattress became a 0.3-0.45 m
+    slab that the stock base spheres (z 0.02-0.18) pass under (pick-only q house 22: base and lower
+    torso pushed into the bed on every plan).
     Returns (cuboid dicts, stats).
     """
     from chain_data.config import BASE_BOX_HI, BASE_BOX_LO
@@ -160,7 +164,9 @@ def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_
     for geom in near:
         center, size = geom_aabb(model, data, [int(geom)])
         lo, hi = center - size / 2, center + size / 2
-        lo[2], hi[2] = max(lo[2], z0), min(hi[2], z0 + top)
+        if from_floor and lo[2] > z0 + top:
+            continue
+        lo[2], hi[2] = (z0 if from_floor else max(lo[2], z0)), min(hi[2], z0 + top)
         if hi[2] - lo[2] < 0.01 or hi[2] < z0 + min_height:
             continue
         gap = float(np.linalg.norm(np.maximum(0.0, np.maximum(lo[:2] - xy, xy - hi[:2]))))
@@ -277,7 +283,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self._install_door_world(policy)
         return policy
 
-    def _base_slabs(self, in_robot_frame: bool, record: dict) -> list[dict]:
+    def _base_slabs(self, in_robot_frame: bool, record: dict, from_floor: bool = False) -> list[dict]:
         policy_config = self.config.policy_config
         model, data = self.task.env.current_model, self.task.env.current_data
         if getattr(self, "_static_geoms_model", None) is not model:
@@ -286,7 +292,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         cuboids, stats = base_slab_cuboids(
             model, data, self.task.env.robots[0].get_world_pose_tf_mat(), self._static_geoms,
             policy_config.base_obstacle_radius_m, policy_config.base_obstacle_top_m,
-            policy_config.base_obstacle_min_height_m, policy_config.base_obstacle_max, in_robot_frame)
+            policy_config.base_obstacle_min_height_m, policy_config.base_obstacle_max, in_robot_frame,
+            from_floor=from_floor)
         record["base_obstacles"] = stats  # latest planning call
         record["base_obstacle_calls"] = record.get("base_obstacle_calls", 0) + 1
         return cuboids
@@ -418,7 +425,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     self.pick_result["target_excluded"] = True
             if policy_config.base_obstacles:
                 try:
-                    cuboids += [Cuboid(**c) for c in self._base_slabs(True, self.pick_result)]
+                    cuboids += [Cuboid(**c) for c in self._base_slabs(
+                        True, self.pick_result, from_floor=policy_config.pick_base_obstacle_from_floor)]
                 except Exception as exc:  # plan with the server's list; recorded
                     log.exception("[CHAIN] pick base obstacles failed")
                     self.pick_result["base_obstacle_error"] = f"{type(exc).__name__}: {exc}"[:300]

@@ -239,7 +239,8 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
             pose = robot_view.base.pose.copy()
             _, stats = base_slab_cuboids(model, data, pose, self._static_geoms, policy_config.base_obstacle_radius_m,
                                          policy_config.base_obstacle_top_m, policy_config.base_obstacle_min_height_m,
-                                         0, margin=sampler_config.pick_approach_base_margin_m)
+                                         0, margin=sampler_config.pick_approach_base_margin_m,
+                                         from_floor=policy_config.pick_base_obstacle_from_floor)
             if stats["dropped_overlap"]:
                 self.rejections["pick_approach_base_overlap"] += 1
                 continue
