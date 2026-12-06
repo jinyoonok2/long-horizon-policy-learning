@@ -221,6 +221,11 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     pick_grasp_line_base_weight: float = 0.1
     pick_grasp_line_no_upstream: bool = False  # True: fail the phase instead of upstream's unchecked IK
     pick_pregrasp_offset_min_m: float | None = 0.03  # blocked line -> back to PREGRASP with the offset 3 cm shorter
+    # GRASP's target from the planned pregrasp (TCP at the PREGRASP plan's last waypoint) instead of the TCP where
+    # the arm stopped. x: PREGRASP hands over with 0.02-0.03 rad joint error left (1-2 cm at the TCP) and the
+    # gripper closed on air, retried and missed again (5/10 failures). Off-plan by more than the cap -> upstream.
+    pick_grasp_from_plan: bool = False
+    pick_grasp_from_plan_cap_m: float = 0.05
     pick_grasp_trace: bool = True  # record gripper, object rise/speed and contacts per step from GRASP on
     # Lift test over this many hold steps after the expert is done (0 = MolmoSpaces' one-instant test).
     pick_hold_steps: int = 5

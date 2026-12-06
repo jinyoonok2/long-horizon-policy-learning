@@ -730,8 +730,22 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         original = expert.solve_ik
         max_jump = float(self.config.policy_config.pick_grasp_straight_max_jump_rad)
 
+        plan = expert.batch_plan_trajectory
+
+        def batch_plan_trajectory(*args, **kwargs):
+            out = plan(*args, **kwargs)
+            phase = str(getattr(getattr(expert, "current_phase", None), "name", ""))
+            if phase == "PREGRASP":  # world (x, y, yaw) + arm after _transform_traj_to_world_frame
+                trajectory = expert.planned_trajectory
+                self._pregrasp_goal_q = None if trajectory is None else np.asarray(trajectory[-1], dtype=float)
+            return out
+
+        expert.batch_plan_trajectory = batch_plan_trajectory
+
         def solve_ik(target_pose):
             phase = str(getattr(getattr(expert, "current_phase", None), "name", ""))
+            if phase == "GRASP" and self.config.policy_config.pick_grasp_from_plan:
+                target_pose = self._grasp_target_from_plan(expert, target_pose)
             if self.config.policy_config.pick_grasp_line_solver == "dls" and phase in ("GRASP", "LIFT"):
                 return solve_line_dls(target_pose, phase)
             if phase != "GRASP":
@@ -847,6 +861,35 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 return {}
 
         expert._execute_grasp_phase = guarded_grasp_phase
+
+    def _grasp_target_from_plan(self, expert, target_pose):
+        """Upstream's GRASP target moved onto the planned pregrasp: TCP (MuJoCo FK) at the PREGRASP plan's
+        last waypoint, pushed along its z by pregrasp_z_offset + 1 cm, as upstream does from the actual TCP."""
+        goal = getattr(self, "_pregrasp_goal_q", None)
+        actual = np.asarray(target_pose, dtype=float)
+        if goal is None:
+            self.pick_result.setdefault("grasp_from_plan", []).append(dict(used=False, why="no plan"))
+            return target_pose
+        env = expert.task.env
+        model, data = env.current_model, env.current_data
+        robot_view = env.current_robot.robot_view
+        arm, base = robot_view.get_move_group(f"{expert.arm_side}_arm"), robot_view.get_move_group("base")
+        scratch = mujoco.MjData(model)
+        scratch.qpos[:] = data.qpos
+        n_base = len(base._joint_ids)
+        scratch.qpos[model.jnt_qposadr[list(base._joint_ids)]] = goal[:n_base]
+        scratch.qpos[model.jnt_qposadr[list(arm._joint_ids)]] = goal[n_base:n_base + len(arm._joint_ids)]
+        mujoco.mj_kinematics(model, scratch)
+        pose = np.eye(4)
+        pose[:3, :3] = scratch.site_xmat[arm._ee_site_id].reshape(3, 3)
+        pose[:3, 3] = scratch.site_xpos[arm._ee_site_id]
+        pose[:3, 3] += pose[:3, 2] * (expert.config.policy_config.pregrasp_z_offset + 0.01)
+        cos = np.clip((np.trace(pose[:3, :3].T @ actual[:3, :3]) - 1) / 2, -1.0, 1.0)
+        record = dict(pos_m=round(float(np.linalg.norm(pose[:3, 3] - actual[:3, 3])), 4),
+                      rot_deg=round(float(np.degrees(np.arccos(cos))), 2))
+        record["used"] = record["pos_m"] <= float(self.config.policy_config.pick_grasp_from_plan_cap_m)
+        self.pick_result.setdefault("grasp_from_plan", []).append(record)
+        return pose if record["used"] else target_pose
 
     def _base_clear_fn(self):
         """(x, y, yaw) -> True if the base box keeps 2 cm from every static slab near the current pose."""

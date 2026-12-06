@@ -232,7 +232,7 @@ def main():
     p.add_argument("--set", action="append", default=None, help="config override name=json_value; policy.<f> for policy")
     p.add_argument("--samples-per-house", type=int, default=2)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb|rtx_4000_ada|a4000|a16|rtx_6000")
+    p.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb|rtx_4000_ada|a4000|a16")  # not rtx_6000: lotus (Turing) has no cuRobo kernels
     p.add_argument("--mem", default="128G")
     p.add_argument("--time", default="06:00:00")
     p.add_argument("--parallel", type=int, default=10)
