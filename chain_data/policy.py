@@ -16,6 +16,7 @@ from enum import Enum
 import gc
 import itertools
 import logging
+import types
 from typing import Any
 
 import mujoco
@@ -82,6 +83,10 @@ def oriented_box_overlaps_base(center, rotation, dims, margin: float = 0.0) -> b
         if abs(axis @ offset) >= box_radius + base_radius:
             return False
     return True
+
+
+class GraspLineBlocked(ValueError):
+    """No GRASP line without driving the base into static geometry (the expert returns to PREGRASP)."""
 
 
 def arm_line_ik(model, data, site_id, joint_ids, limits, target, step_m, damping=0.05, iterations=60,
@@ -577,7 +582,20 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         batches = self.pick_result.setdefault("plan_batches", [])
 
         def plan_batch(joint_positions, goal_pose_lists, *args, **kwargs):
-            result = original(joint_positions, goal_pose_lists, *args, **kwargs)
+            try:
+                result = original(joint_positions, goal_pose_lists, *args, **kwargs)
+            except RuntimeError as exc:
+                # cuRobo's batch result merge (motion_gen _check_none_and_copy_idx) can fail on its own
+                # tensors (w house 6: "value tensor of shape [2] cannot be broadcast to [2, 12]"): count
+                # the batch as failed so the expert tries its next batch instead of ending the chain.
+                if "shape mismatch" not in str(exc):
+                    raise
+                import torch
+
+                self.pick_result["plan_batch_shape_mismatch"] = self.pick_result.get("plan_batch_shape_mismatch", 0) + 1
+                result = types.SimpleNamespace(success=torch.zeros(len(goal_pose_lists), dtype=torch.bool),
+                                               status="CUROBO_SHAPE_MISMATCH", position_error=None,
+                                               rotation_error=None, optimized_plan=None)
             try:
                 status = getattr(result, "status", None)
                 goals = np.asarray(goal_pose_lists, dtype=float)
@@ -769,7 +787,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 record["fallback"] = True
                 self.pick_result.setdefault("straight_grasp", []).append(record)
                 if self.config.policy_config.pick_grasp_line_no_upstream:
-                    raise ValueError(f"Could not solve {phase} line (arm and base)")
+                    raise GraspLineBlocked(f"Could not solve {phase} line (arm and base)")
                 original(target_pose)
                 base = np.asarray(expert.planned_trajectory, dtype=float)[:, :3]
                 record["fallback_base_shift_m"] = round(float(np.max(np.linalg.norm(base[:, :2] - base[0, :2], axis=1))), 3)
@@ -779,7 +797,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     if hits:  # world (x, y, yaw) after _transform_traj_to_world_frame
                         record["fallback_base_collision_at"] = hits[0]
                         expert.planned_trajectory = None
-                        raise ValueError(f"Could not solve {phase} without driving the base into static geometry")
+                        raise GraspLineBlocked(f"Could not solve {phase} without driving the base into static geometry")
                 return
             start = np.asarray(env.robots[0].get_world_pose_tf_mat(), dtype=float)
             inverse = np.linalg.inv(start)
@@ -803,6 +821,25 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             self.pick_result.setdefault("straight_grasp", []).append(record)
 
         expert.solve_ik = solve_ik
+        grasp_phase = expert._execute_grasp_phase
+
+        def guarded_grasp_phase():
+            try:
+                return grasp_phase()
+            except GraspLineBlocked as exc:  # as upstream does when the gripper closes on nothing
+                if expert.retry_count > getattr(expert.config.policy_config, "max_planning_reattempts", 3):
+                    raise ValueError("Max planning reattempts reached.") from exc
+                expert.retry_count += 1
+                expert.pre_grasp_poses = expert._get_pregrasp_poses()
+                expert.current_phase = type(expert.current_phase).PREGRASP
+                expert.planned_trajectory = None
+                expert.trajectory_index = 0
+                expert.steps_spent_in_waypoint = 0
+                expert.grasping_timesteps = 0
+                self.pick_result["grasp_line_back_to_pregrasp"] = self.pick_result.get("grasp_line_back_to_pregrasp", 0) + 1
+                return {}
+
+        expert._execute_grasp_phase = guarded_grasp_phase
 
     def _base_clear_fn(self):
         """(x, y, yaw) -> True if the base box keeps 2 cm from every static slab near the current pose."""
