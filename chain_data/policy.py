@@ -2063,6 +2063,11 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             if door_steps > self.config.policy_config.door_max_steps:
                 # The door expert can loop in recovery until the horizon (2382 steps in pilot 7055439);
                 # successful door stages there took at most 463 steps.
+                if self.config.policy_config.door_cap_accept_open and self.task.door_open_now():
+                    # policy.door_cap_accept_open: the door passes the task's own open test (r h1 t2: 0.79
+                    # open at the cap, the expert still pulling towards fully open) -> end the door stage
+                    # as a finished one; retract opens the grippers.
+                    return self._after_door({"door_cap": True})
                 self.door_result = dict(opened=bool(self.task.door_open_now()),
                                         open_fraction=float(self.task.get_door_open_percentage()),
                                         navigation_succeeded=self.navigation_succeeded)

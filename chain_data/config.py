@@ -187,6 +187,7 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # passed, 0.05 in door timeouts; pick stage: 0.05 lifted, 0.07-0.13 failed, up to 0.39).
     torso_hold_zero: bool = False
     door_max_steps: int = 1000  # cap on door-opening steps (expert recovery loops)
+    door_cap_accept_open: bool = False  # at the cap, continue if the door passes the open test
     # Pick: upstream's "closed on nothing -> back to PREGRASP" never counts a retry (chain l house 3: 1512 pick
     # steps to the horizon). Lifted picks so far took at most 300 steps (95 picks, u-y and l).
     pick_max_steps: int = 600
