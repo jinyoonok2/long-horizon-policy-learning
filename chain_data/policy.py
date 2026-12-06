@@ -857,11 +857,19 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         dims = np.array([c["dims"] for c in slabs]).reshape(-1, 3)
         z0 = float(start[2, 3])
 
-        def clear(base):
+        def overlaps(base, margins):
             x, y, yaw = (float(v) for v in base[:3])
             rot = np.array([[np.cos(yaw), -np.sin(yaw), 0.0], [np.sin(yaw), np.cos(yaw), 0.0], [0.0, 0.0, 1.0]])
             local = (centres - np.array([x, y, z0])) @ rot  # slab centres in the base frame
-            return not any(oriented_box_overlaps_base(c, rot.T, d, 0.02) for c, d in zip(local, dims))
+            return [oriented_box_overlaps_base(c, rot.T, d, m) for c, d, m in zip(local, dims, margins)]
+
+        # 2 cm clearance, except from slabs the base already stands within 2 cm of (no penetration there):
+        # w house 11 started 1-2 cm from a counter, so every base move failed the 2 cm test.
+        start_xy_yaw = (start[0, 3], start[1, 3], np.arctan2(start[1, 0], start[0, 0]))
+        margins = [0.0 if near else 0.02 for near in overlaps(start_xy_yaw, [0.02] * len(dims))]
+
+        def clear(base):
+            return not any(overlaps(base, margins))
 
         return clear
 
