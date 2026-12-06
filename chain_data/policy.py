@@ -49,13 +49,39 @@ def box_overlaps_base(pose7, dims, margin: float = 0.0) -> bool:
     """Cuboid (pose [x y z qw qx qy qz] and dims in the base frame) intersects the RB-Y1 base box."""
     from scipy.spatial.transform import Rotation
 
-    from chain_data.config import BASE_BOX_HI, BASE_BOX_LO
-
     pose7 = np.asarray(pose7, dtype=float)
     rotation = Rotation.from_quat(pose7[3:], scalar_first=True).as_matrix()
-    points = (np.array(list(itertools.product([-0.5, 0.5], repeat=3))) * np.asarray(dims)) @ rotation.T + pose7[:3]
-    return bool(np.all(points.max(0) > np.asarray(BASE_BOX_LO) - margin)
-                and np.all(points.min(0) < np.asarray(BASE_BOX_HI) + margin))
+    return oriented_box_overlaps_base(pose7[:3], rotation, dims, margin)
+
+
+def oriented_box_overlaps_base(center, rotation, dims, margin: float = 0.0) -> bool:
+    """Box (centre, rotation, full dims; base frame) intersects the base box grown by ``margin``.
+
+    Separating axes in x-y (the base's two axes and the box's two horizontal axes) plus a z interval
+    test; the box is assumed upright (rotation about z only). Earlier the box's corners were taken to
+    the base frame and their axis-aligned bounds compared, which for a long wall at a slanted base yaw
+    spans the whole base: walls within 1 m were dropped as "overlapping" (start in collision).
+    """
+    from chain_data.config import BASE_BOX_HI, BASE_BOX_LO
+
+    lo, hi = np.asarray(BASE_BOX_LO, dtype=float) - margin, np.asarray(BASE_BOX_HI, dtype=float) + margin
+    center, rotation, half = np.asarray(center, dtype=float), np.asarray(rotation, dtype=float), np.asarray(dims, dtype=float) / 2
+    z_half = float(np.abs(rotation[2]) @ half)
+    if center[2] + z_half <= lo[2] or center[2] - z_half >= hi[2]:
+        return False
+    base_center, base_half = (lo[:2] + hi[:2]) / 2, (hi[:2] - lo[:2]) / 2
+    axes_box = rotation[:2, :2].T  # rows: the box's x and y axes in the base x-y plane
+    offset = center[:2] - base_center
+    for axis in (np.array([1.0, 0.0]), np.array([0.0, 1.0]), *axes_box):
+        norm = np.linalg.norm(axis)
+        if norm < 1e-9:
+            continue
+        axis = axis / norm
+        box_radius = abs(axis @ rotation[:2, 0]) * half[0] + abs(axis @ rotation[:2, 1]) * half[1]
+        base_radius = abs(axis[0]) * base_half[0] + abs(axis[1]) * base_half[1]
+        if abs(axis @ offset) >= box_radius + base_radius:
+            return False
+    return True
 
 
 def arm_line_ik(model, data, site_id, joint_ids, limits, target, step_m, damping=0.05, iterations=40,
@@ -206,7 +232,6 @@ def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_
     torso pushed into the bed on every plan).
     Returns (cuboid dicts, stats).
     """
-    from chain_data.config import BASE_BOX_HI, BASE_BOX_LO
     from molmo_spaces.utils.mj_model_and_data_utils import geom_aabb
     from molmo_spaces.utils.pose import pose_mat_to_7d
 
@@ -214,7 +239,6 @@ def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_
     xy, z0 = base_tf[:2, 3], float(base_tf[2, 3])
     world_to_base = np.linalg.inv(base_tf)
     near = geoms[np.linalg.norm(data.geom_xpos[geoms, :2] - xy, axis=1) <= radius + model.geom_rbound[geoms]]
-    corners = np.array(list(itertools.product([0.0, 1.0], repeat=3)))
     kept, dropped = [], []
     for geom in near:
         center, size = geom_aabb(model, data, [int(geom)])
@@ -227,9 +251,10 @@ def base_slab_cuboids(model, data, base_tf, geoms, radius, top, min_height, max_
         gap = float(np.linalg.norm(np.maximum(0.0, np.maximum(lo[:2] - xy, xy - hi[:2]))))
         if gap > radius:
             continue
-        points = (world_to_base @ np.c_[lo + corners * (hi - lo), np.ones(8)].T).T[:, :3]
-        if (np.all(points.max(0) > np.asarray(BASE_BOX_LO) - margin)
-                and np.all(points.min(0) < np.asarray(BASE_BOX_HI) + margin)):
+        box_tf = np.eye(4)
+        box_tf[:3, 3] = (lo + hi) / 2
+        box_tf = world_to_base @ box_tf
+        if oriented_box_overlaps_base(box_tf[:3, 3], box_tf[:3, :3], hi - lo, margin):
             dropped.append(model.body(int(model.body_rootid[model.geom_bodyid[geom]])).name)
             continue
         kept.append((gap, int(geom), lo, hi))
@@ -350,6 +375,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             policy_config.base_obstacle_min_height_m, policy_config.base_obstacle_max, in_robot_frame,
             from_floor=from_floor)
         record["base_obstacles"] = stats  # latest planning call
+        record.setdefault("base_obstacles_first", stats)
         record["base_obstacle_calls"] = record.get("base_obstacle_calls", 0) + 1
         return cuboids
 
