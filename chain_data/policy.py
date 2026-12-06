@@ -1472,14 +1472,17 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         if close is not None and arm and key in action:
             if float(np.asarray(action[key], dtype=float).ravel()[0]) > 0:
                 action[key] = float(close)
-        if arm and key in action:
-            self._pick_gripper_command = action[key]
-        elif (arm and self.config.policy_config.pick_persist_gripper and not action.get("done", False)
-                and self._pick_gripper_command is not None):
-            # The expert returns {} on phase changes (GRASP -> LIFT -> DONE); a missing gripper key puts the
-            # finger motor on its noop command (0 N), so the grasped object loses its grip for that step.
-            action = {**action, key: self._pick_gripper_command}
-            self.pick_result["gripper_filled"] = self.pick_result.get("gripper_filled", 0) + 1
+        if arm and not action.get("done", False):
+            value = action.get(key)
+            value = None if value is None else float(np.asarray(value, dtype=float).ravel()[0])
+            if value is not None and abs(value) >= 1.0:
+                self._pick_gripper_command = action[key]
+            elif self.config.policy_config.pick_persist_gripper and self._pick_gripper_command is not None:
+                # On phase changes (PREGRASP -> GRASP -> LIFT -> DONE) the expert's phase step returns {} and
+                # its get_action fills the gripper from the noop dict: -0.05 m "open" target, ~0 N on the RB-Y1
+                # finger motor, so the grasped object loses its grip for that step (r house 3: robot contacts 0).
+                action = {**action, key: self._pick_gripper_command}
+                self.pick_result["gripper_filled"] = self.pick_result.get("gripper_filled", 0) + 1
         try:
             self._trace_grasp(self._pick_policy, action)
         except Exception as exc:  # diagnostics must not end the chain
