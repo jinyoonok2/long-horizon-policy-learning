@@ -292,8 +292,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # (upstream 0.03 m; smaller = grasp point closer to the robot). Pilots r-u: only Doorway_4 and
     # Doorway_Double_4 (same 20 x 6.7 x 6.7 cm bar handle) put the grasp TCP 2.7 cm inside the robot-side
     # handle geometry (the other 11 assets within +-1.2 cm); their door stage passed 5/28 vs 70/110.
-    # Empty: upstream value for every door.
-    door_tcp_offset_by_asset: dict[str, float] = {}
+    # Default since wave 1 (chain_wave1_20261206 ran with {}): 0.003 m for these two assets. Paired test on 13
+    # D4-family houses (chain_d4_*_20261206): success 1 -> 5, door pass 4 -> 8 of 26. Empty: upstream for every door.
+    door_tcp_offset_by_asset: dict[str, float] = {"Doorway_4": 0.003, "Doorway_Double_4": 0.003}
     door_tcp_offset_default: float = 0.03
     door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable
     door_leaf_extra_m: float = 0.08  # handle to far edge of the leaf
