@@ -188,9 +188,9 @@ campaign covered house indices 0–99, producing 601 retained demonstrations acr
 cuRobo generated opening actions. The final recordings were re-rendered at 10 Hz
 with navigation slowed to each trajectory's opening-speed profile.
 
-The scene assets are available through
-`/u/xna8aw/workspace/live-robotics-lab/LRL_project/molmospaces/assets/scenes/procthor-10k-train/`,
-using package version `20251122`. These are provided simulator houses, not houses
+The scene assets are package version `20251122` of
+`procthor-10k-train`; the same package is in the project store cache
+(`cache/molmospaces/assets/scenes/procthor-10k-train/`). These are provided simulator houses, not houses
 created by LRL and not trajectories downloaded from MolmoBot-Data. LRL's own
 development split is a house split inside that scene Train collection.
 
