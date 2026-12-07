@@ -39,7 +39,7 @@ def queue(parent,run,kind):
     shutil.copy2(__file__,run/'queue_ablation.py')
     ready=json.loads(Path(plan['model_preparation']).read_text())
     if ready['state']!='ready':raise ValueError('Base model not staged')
-    prefix='#!/usr/bin/env bash\nset -euo pipefail\nsource /u/xna8aw/workspace/part-aware-policy-learning/env.sh\nexport PYTHONPATH="$PLANNER_RUN/source" PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false\nexport HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1\n'
+    prefix='#!/usr/bin/env bash\nset -euo pipefail\nsource /u/xna8aw/workspace/long-horizon-policy-learning/env.sh\nexport PYTHONPATH="$PLANNER_RUN/source" PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false\nexport HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1\n'
     for stage in ('data','smoke','train'):
         if stage=='data':
             command=('exec "$PART_PYTHON" -u -m navigation_opening.hierarchy.phase_data --dataset "$PHASE_DATASET"' if kind=='wide_history'

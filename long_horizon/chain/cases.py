@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-STORE = Path("/bigtemp/xna8aw/part-aware-policy-learning")
+STORE = Path("/bigtemp/xna8aw/long-horizon-policy-learning")
 SCENES = STORE / "cache/molmo-spaces-resources/scenes"
 SPLIT = STORE / "datasets/long_horizon/long_horizon_01/split.json"
 # Large, wall-mounted or soft items the pick data does not cover well.

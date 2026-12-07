@@ -19,7 +19,7 @@ from ..dataset.build import episode_rows, lines
 from ..dataset.mix import choose
 from ..tasks import TASKS
 
-SPLIT = Path("/bigtemp/xna8aw/part-aware-policy-learning/datasets/long_horizon/long_horizon_01/split.json")
+SPLIT = Path("/bigtemp/xna8aw/long-horizon-policy-learning/datasets/long_horizon/long_horizon_01/split.json")
 ARMS = ("teacher", "offset")
 
 

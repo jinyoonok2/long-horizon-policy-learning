@@ -8,7 +8,7 @@ and the project store:
 | Version | Scope | Code | Data | Status |
 | --- | --- | --- | --- | --- |
 | **Baseline** (this branch) | Multitask long-horizon chains; models use only realistic information; baseline for Yan's paper | Branch `baseline`, checkout `workspaces/baseline` | `baseline/` space in the project store | Design stage |
-| **Course** (CS 6501) | Navigate → open door (→ traverse → pick), Qwen3.5-4B supervisor, oracle-assisted | Tag `course-final` on branch `long-horizon-framework`, checkout `workspaces/active` | Store `datasets/`, `artifacts/`, `models/` (read-only now) | Completed December 4, 2026 |
+| **Course** (CS 6501) | Navigate → open door (→ traverse → pick), Qwen3.5-4B supervisor, oracle-assisted | Tag `course-final` on branch `long-horizon-framework` (no local checkout) | Store `datasets/`, `artifacts/`, `models/` (read-only now) | Completed December 4, 2026 |
 
 Start here:
 
@@ -19,19 +19,17 @@ Start here:
 - [AGENTS.md](AGENTS.md): working rules for both versions.
 
 ```bash
-# baseline version
-cd /u/xna8aw/workspace/part-aware-policy-learning-baseline
+cd /u/xna8aw/workspace/long-horizon-policy-learning
 source env.sh          # exports PART_BASELINE_ROOT
-
-# course version (unchanged)
-cd /u/xna8aw/workspace/part-aware-policy-learning
-source env.sh
 ```
 
-Both workspace paths are links into `/bigtemp/xna8aw/part-aware-policy-learning/workspaces/`;
-local folders and the project store keep the old name. Large data, models,
-environments and caches stay in that project store and are shared by both
-versions. `MolmoBot/` and `molmospaces/` are pinned dependencies (forks, branch
+The workspace path is a link to
+`/bigtemp/xna8aw/long-horizon-policy-learning/workspaces/baseline`. The course
+version has no local checkout; check out tag `course-final` to run it. Large data,
+models, environments and caches stay in the project store
+`/bigtemp/xna8aw/long-horizon-policy-learning` and are shared by both versions.
+The old store path `/bigtemp/xna8aw/part-aware-policy-learning` is kept as a link,
+because the environments and older run records contain it. `MolmoBot/` and `molmospaces/` are pinned dependencies (forks, branch
 `rby1-compatible`). `LRL_project/` is a sub-repository of this project: the Live
 Robotics Lab work on fine-tuning MolmoBot for RB-Y1 navigation and door opening
 (submodule, branch `main`; its own nested submodules are not needed here).

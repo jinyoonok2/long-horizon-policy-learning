@@ -31,7 +31,7 @@ from ..core.packet import History, build, sensor_frame
 from ..tasks.nav_open_pick import PICK, TASK
 from .episode import LIFT_M, ChainSchedule, ChainTeacher, ChainTruth
 
-STORE = Path("/bigtemp/xna8aw/part-aware-policy-learning")
+STORE = Path("/bigtemp/xna8aw/long-horizon-policy-learning")
 SPLIT = STORE / "datasets/long_horizon/long_horizon_01/split.json"
 PICK_ROWS = STORE / "datasets/molmobot/pick"
 PREVIOUS = ["navigate", "open", "traverse"]

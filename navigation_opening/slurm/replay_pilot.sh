@@ -10,7 +10,7 @@
 #SBATCH --no-requeue
 set -euo pipefail
 : "${NAV_REPLAY_RUN:?Set the frozen ten-case replay pilot directory}"
-source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh
 module load cuda/12.8.1 gcc/12.4.0
 export PYTHONPATH="$NAV_REPLAY_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces"
 unset LIBGL_ALWAYS_SOFTWARE __EGL_VENDOR_LIBRARY_FILENAMES

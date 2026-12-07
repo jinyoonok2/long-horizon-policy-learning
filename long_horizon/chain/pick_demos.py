@@ -19,8 +19,8 @@ from ..core.packet import CAMERAS, JOINTS, build, validate
 from ..dataset.demos import decode_text, save_video_frames
 from ..tasks.nav_open_pick import TASK
 
-SOURCE = Path("/bigtemp/xna8aw/part-aware-policy-learning/datasets/molmobot/pick")
-SPLIT = Path("/bigtemp/xna8aw/part-aware-policy-learning/datasets/long_horizon/long_horizon_01/split.json")
+SOURCE = Path("/bigtemp/xna8aw/long-horizon-policy-learning/datasets/molmobot/pick")
+SPLIT = Path("/bigtemp/xna8aw/long-horizon-policy-learning/datasets/long_horizon/long_horizon_01/split.json")
 PREVIOUS = ["navigate", "open", "traverse"]
 
 

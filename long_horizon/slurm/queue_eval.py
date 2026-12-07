@@ -16,7 +16,7 @@ from .queue import cases, perturbation
 WORKER = r'''#!/usr/bin/env bash
 set -uo pipefail
 ulimit -c 0
-source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh
 module load cuda/12.8.1 gcc/12.4.0
 export PYTHONPATH="$LH_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces${LH_EPISODE_EXTRA_PATH:+:$LH_EPISODE_EXTRA_PATH}" PYTHONUNBUFFERED=1
 cd "$LH_RUN/source"

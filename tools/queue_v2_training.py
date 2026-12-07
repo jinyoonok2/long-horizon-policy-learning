@@ -35,7 +35,7 @@ def queue(runs,parent_split,dataset,output,preparation,*,successful_only=False,c
         no_short_training_pilot=True,guard_hours=96,
         source_sha256={str(p.relative_to(output/"source")):digest(p) for p in (output/"source").rglob("*") if p.is_file()})
     save(output/"train_plan.json",plan);save(output/"receipt.json",dict(train_plan_sha256=digest(output/"train_plan.json")))
-    prefix='#!/usr/bin/env bash\nset -euo pipefail\nsource /u/xna8aw/workspace/part-aware-policy-learning/env.sh\nexport PYTHONPATH="$V2_RUN/source" PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false\nexport HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DEACTIVATE_ASYNC_LOAD=1\ncd "$V2_RUN/source"\n'
+    prefix='#!/usr/bin/env bash\nset -euo pipefail\nsource /u/xna8aw/workspace/long-horizon-policy-learning/env.sh\nexport PYTHONPATH="$V2_RUN/source" PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false\nexport HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DEACTIVATE_ASYNC_LOAD=1\ncd "$V2_RUN/source"\n'
     (output/"data.sh").write_text(prefix+
         'exec "$PART_PYTHON" -u -m navigation_opening.hierarchy_v2.prepare --dataset "$V2_DATASET" --workers 8\n')
     (output/"train.sh").write_text(prefix+'module load cuda/12.8.1 gcc/12.4.0\nexec "'+ready["python"]+

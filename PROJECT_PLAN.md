@@ -143,11 +143,11 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
 
 CS 6501 project "Failure-Aware VLM Supervision for Mobile Door Opening with
 MolmoBot". Frozen at tag `course-final` (commit `e699a7a`, branch
-`long-horizon-framework`), checked out in `workspaces/active`
-(= `/u/xna8aw/workspace/part-aware-policy-learning`). The full course plan is
+`long-horizon-framework`); no local checkout since December 7. The full course plan is
 `git show course-final:PROJECT_PLAN.md`. Report material (numbers, charts,
-simulator figures) is in `artifacts/report_20261204/`; the report itself is written
-outside the repository in `/u/xna8aw/workspace/pap-final-report` (due December 7).
+simulator figures) is in `artifacts/report_20261204/`; the submitted report, its
+LaTeX source and the scripts behind its numbers are in `report/` on branch
+`long-horizon-framework`.
 
 The course system was **oracle-assisted**: A* used the simulator map and pose, the
 final approach used simulator poses, and MolmoBot's handle point came from a
@@ -170,8 +170,7 @@ input for the baseline. The storage cleanup of December 4 is recorded in
 
 | Location | Purpose |
 | --- | --- |
-| `workspaces/baseline` (this checkout) | Branch `baseline`; linked as `/u/xna8aw/workspace/part-aware-policy-learning-baseline` |
-| `workspaces/active` | Course version, branch `long-horizon-framework` |
+| `workspaces/baseline` (this checkout) | Branch `baseline`; linked as `/u/xna8aw/workspace/long-horizon-policy-learning` |
 | `baseline/` (link) | Baseline data space in the project store (`space.json`) |
 | `long_horizon/` | Course framework: runtime, skills, supervisor, dataset, evaluation, Slurm, `chain/`, `alignment/` |
 | `tools/demo_video/` | Scene export and third-person replays of recorded states |
@@ -181,12 +180,12 @@ input for the baseline. The storage cleanup of December 4 is recorded in
 | `data/`, `artifacts/`, `maintenance/`, `runs/` | Links into the project store |
 
 ```bash
-cd /u/xna8aw/workspace/part-aware-policy-learning-baseline
+cd /u/xna8aw/workspace/long-horizon-policy-learning
 source env.sh          # also exports PART_BASELINE_ROOT
 ```
 
 Rendering on CPU nodes uses `MUJOCO_GL=egl PYOPENGL_PLATFORM=egl` with the Mesa
 EGL vendor file. Environments live under
-`/bigtemp/xna8aw/part-aware-policy-learning/envs/` and are shared by both versions.
+`/bigtemp/xna8aw/long-horizon-policy-learning/envs/` and are shared by both versions.
 Source `env.sh` so caches and outputs stay off the home quota. Do not modify shared
 LRL data, other projects, live checkpoints or frozen `source/` snapshots.

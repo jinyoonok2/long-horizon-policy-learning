@@ -473,7 +473,7 @@ class ChainArrivalHandoff:
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--chain", required=True)
-    p.add_argument("--checkpoint", default="/bigtemp/xna8aw/part-aware-policy-learning/artifacts/models/pretrained/molmobot_rby1_multitask")
+    p.add_argument("--checkpoint", default="/bigtemp/xna8aw/long-horizon-policy-learning/artifacts/models/pretrained/molmobot_rby1_multitask")
     p.add_argument("--output", required=True)
     p.add_argument("--arm", choices=("teacher", "offset", "schedule", "qwen"), default="teacher")
     p.add_argument("--perturb", choices=("none", "offset"), default="none")

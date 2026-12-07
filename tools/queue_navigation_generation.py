@@ -175,7 +175,7 @@ def submit(run, *, concurrency=4):
     prep.write_text('''#!/usr/bin/env bash
 set -euo pipefail
 : "${NAV_REPLAY_RUN:?Set frozen generation run}"
-source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh
 export PYTHONPATH="$NAV_REPLAY_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces"
 export MUJOCO_GL=osmesa PYOPENGL_PLATFORM=osmesa PYTHONUNBUFFERED=1
 exec "$PART_PYTHON" -u "$NAV_REPLAY_RUN/queue_campaign.py" prepare --run "$NAV_REPLAY_RUN"
@@ -183,7 +183,7 @@ exec "$PART_PYTHON" -u "$NAV_REPLAY_RUN/queue_campaign.py" prepare --run "$NAV_R
     final = run/"report.sh"
     final.write_text('''#!/usr/bin/env bash
 set -euo pipefail
-source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh
 export PYTHONPATH="$NAV_REPLAY_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces"
 cd "$NAV_REPLAY_RUN/source"
 "$PART_PYTHON" -u -m navigation_opening.sequences.pilot report --run "$NAV_REPLAY_RUN"

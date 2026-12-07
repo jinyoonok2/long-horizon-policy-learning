@@ -38,7 +38,7 @@ def queue(dataset,output,preparation,allocations=3):
     save(output/'train_plan.json',plan);save(output/'receipt.json',dict(train_plan_sha256=digest(output/'train_plan.json')))
     prefix='''#!/usr/bin/env bash
 set -euo pipefail
-source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh
 export PYTHONPATH="$V2_RUN/source" PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DEACTIVATE_ASYNC_LOAD=1
 cd "$V2_RUN/source"

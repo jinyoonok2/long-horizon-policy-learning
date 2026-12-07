@@ -11,7 +11,7 @@ import subprocess
 WORKER = '''#!/usr/bin/env bash
 set -euo pipefail
 ulimit -c 0
-source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh
 export PYTHONPATH="$LH_RUN/source${LH_EXTRA_PATH:+:$LH_EXTRA_PATH}" PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false TRANSFORMERS_OFFLINE=1
 module load cuda/12.8.1 gcc/12.4.0
 cd "$LH_RUN/source"

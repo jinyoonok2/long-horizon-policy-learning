@@ -38,7 +38,7 @@
   "model_assets": {
     "base_repo": "Qwen/Qwen3.5-9B",
     "base_revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
-    "preparation_receipt": "/bigtemp/xna8aw/part-aware-policy-learning/maintenance/planner_initial_20261121_01/model_preparation.json",
+    "preparation_receipt": "/bigtemp/xna8aw/long-horizon-policy-learning/maintenance/planner_initial_20261121_01/model_preparation.json",
     "adapter": null
   }
 }

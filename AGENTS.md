@@ -7,8 +7,8 @@ project and data explanations; `README.md` is only the entry point.
 
 - **Baseline (branch `baseline`, checkout `workspaces/baseline`)** is the active work.
   Write its data, models, recordings and evaluations only under
-  `$PART_BASELINE_ROOT` (`/bigtemp/xna8aw/part-aware-policy-learning/baseline/`).
-- **Course (tag `course-final`, checkout `workspaces/active`)** is completed. Do not
+  `$PART_BASELINE_ROOT` (`/bigtemp/xna8aw/long-horizon-policy-learning/baseline/`).
+- **Course (tag `course-final`, no local checkout)** is completed. Do not
   change its code, and never rebuild or overwrite course data in the store's
   `datasets/`, `artifacts/` and `models/`; the baseline only reads it.
 
@@ -33,7 +33,7 @@ project and data explanations; `README.md` is only the entry point.
   A queued job, offline metric or scripted demo is not rollout success.
 - Preserve frozen `source/` snapshots, manifests, checksums and adapter metadata.
   Some frozen Markdown files are checked by active source hashes; do not edit them.
-- Source `env.sh`. Put large outputs in `/bigtemp/xna8aw/part-aware-policy-learning`.
+- Source `env.sh`. Put large outputs in `/bigtemp/xna8aw/long-horizon-policy-learning`.
   Keep the native, Qwen and NavDP environments separate.
 - LRL is the `LRL_project/` sub-repository (submodule). Change LRL code in its own
   repository, then update the pin here; LRL demonstrations and shared model weights

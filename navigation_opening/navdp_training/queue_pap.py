@@ -9,7 +9,7 @@ from .data import sha256
 HEADER = r'''#!/usr/bin/env bash
 set -euo pipefail
 ulimit -c 0
-source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh
 module load cuda/12.8.1 gcc/12.4.0
 export PYTHONPATH="$NAVDP_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces:$NAVDP_EXTRA_PATH" PYTHONUNBUFFERED=1
 export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl HF_HUB_OFFLINE=1

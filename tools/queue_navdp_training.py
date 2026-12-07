@@ -29,7 +29,7 @@ def main():
     (run/'plan.json').write_text(json.dumps(plan,indent=2)+'\n')
     shutil.copyfile(previous/'run.sh',run/'run.sh')
     subprocess.run(['bash','-n',str(run/'run.sh')],check=True)
-    model=Path('/bigtemp/xna8aw/part-aware-policy-learning/models/navigation/navdp/7cee38a8d8308874d2b8488783c612f42060ac41')
+    model=Path('/bigtemp/xna8aw/long-horizon-policy-learning/models/navigation/navdp/7cee38a8d8308874d2b8488783c612f42060ac41')
     shared=['--parsable','--no-requeue','--account=xna8aw_base','--partition=gpu','--gres=gpu:1',
         '--cpus-per-task=4','--mem=32G','--constraint=a40|a100_40gb|a100_80gb|h100_94gb|a4000|rtx_4000_ada',
         '--chdir='+str(project)]

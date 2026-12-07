@@ -54,7 +54,7 @@ def queue(run,source_run,dataset,model_preparation,*,model_job=None):
             command='exec "'+str(env)+'" -u -m navigation_opening.hierarchy.phase_train --run "$PLANNER_RUN"'+(' --smoke' if stage=='smoke' else '')
         script.write_text('''#!/usr/bin/env bash
 set -euo pipefail
-source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh
 export PYTHONPATH="$PLANNER_RUN/source" PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 '''+('module load cuda/12.8.1 gcc/12.4.0\n' if stage!='data' else '')+command+'\n')

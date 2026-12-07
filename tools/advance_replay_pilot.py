@@ -60,7 +60,7 @@ def advance(run):
         str(run/"source/navigation_opening/slurm/replay_pilot.sh")])
     q=shlex.quote
     script=run/"tools/report.sh"
-    script.write_text("#!/usr/bin/env bash\nset -euo pipefail\nsource /u/xna8aw/workspace/part-aware-policy-learning/env.sh\n"
+    script.write_text("#!/usr/bin/env bash\nset -euo pipefail\nsource /u/xna8aw/workspace/long-horizon-policy-learning/env.sh\n"
         +"export PYTHONPATH="+q(str(run/"source"))+':"$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces"\n'
         +'exec "$PART_PYTHON" '+q(str(run/"tools/advance_replay_pilot.py"))+" --report-only --run "+q(str(run))+"\n")
     final=submit(["--account=xna8aw_base","--partition=cpu","--cpus-per-task=1","--mem=8G","--time=00:10:00",

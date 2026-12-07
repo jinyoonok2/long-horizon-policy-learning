@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-STORE = Path("/bigtemp/xna8aw/part-aware-policy-learning")
+STORE = Path("/bigtemp/xna8aw/long-horizon-policy-learning")
 ASSETS = STORE / "cache/molmo-spaces-resources"
 CHECKPOINT = STORE / "artifacts/models/pretrained/molmobot_rby1_multitask"
 PICK_ROWS = STORE / "datasets/molmobot/pick"

@@ -8,7 +8,7 @@ Updated December 5, 2026 (America/New_York), branch `baseline`.
   unchanged except for the December 4 cleanup note. This data is read-only input.
 
 Paths beginning `data/` or `artifacts/` are workspace links into
-`/bigtemp/xna8aw/part-aware-policy-learning`; `baseline/` links the baseline data
+`/bigtemp/xna8aw/long-horizon-policy-learning`; `baseline/` links the baseline data
 space. Read [PROJECT_PLAN.md](PROJECT_PLAN.md) for the plan.
 
 ---
@@ -18,7 +18,7 @@ space. Read [PROJECT_PLAN.md](PROJECT_PLAN.md) for the plan.
 ## Data space
 
 All baseline data, models, recordings and evaluations go to `$PART_BASELINE_ROOT`
-= `/bigtemp/xna8aw/part-aware-policy-learning/baseline/`: `datasets/` (episodes),
+= `/bigtemp/xna8aw/long-horizon-policy-learning/baseline/`: `datasets/` (episodes),
 `prepared/` (training rows), `models/`, `recordings/` (plans, scripts, logs) and
 `evaluations/`. Its `space.json` states the rules. Course-version data (Part 2) is
 never rebuilt or overwritten.

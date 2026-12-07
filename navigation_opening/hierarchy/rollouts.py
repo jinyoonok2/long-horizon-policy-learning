@@ -233,7 +233,7 @@ def gate(run,final=False):
 def queue(run):
     run,plan=load(run)
     if (run/'jobs.json').exists():raise FileExistsError('Rollouts already submitted')
-    env='source /u/xna8aw/workspace/part-aware-policy-learning/env.sh\nexport PYTHONPATH="$PHASE_ROLLOUT_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces" PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false\n'
+    env='source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh\nexport PYTHONPATH="$PHASE_ROLLOUT_RUN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces" PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false\n'
     (run/'worker.sh').write_text('#!/usr/bin/env bash\nset -euo pipefail\n'+env+
         'module load cuda/12.8.1 gcc/12.4.0\nexec "$PART_PYTHON" -u -m navigation_opening.hierarchy.rollouts worker --run "$PHASE_ROLLOUT_RUN" --index "$SLURM_ARRAY_TASK_ID"\n')
     (run/'gate.sh').write_text('#!/usr/bin/env bash\nset -euo pipefail\n'+env+

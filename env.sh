@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Source this file from any directory to use the isolated project environment.
 export PART_POLICY_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-export PART_POLICY_STORE=/bigtemp/xna8aw/part-aware-policy-learning
+export PART_POLICY_STORE=/bigtemp/xna8aw/long-horizon-policy-learning
 export PART_ARTIFACTS_ROOT="$PART_POLICY_STORE/artifacts"
 # Baseline version: all new data, models and evaluations go here (course-version data is read-only input).
 export PART_BASELINE_ROOT="$PART_POLICY_STORE/baseline"

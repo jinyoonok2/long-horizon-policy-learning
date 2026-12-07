@@ -8,7 +8,7 @@
 #SBATCH --no-requeue
 set -euo pipefail
 : "${NAV_OPEN_CAMPAIGN:?Set the frozen campaign directory}"
-source /u/xna8aw/workspace/part-aware-policy-learning/env.sh
+source /u/xna8aw/workspace/long-horizon-policy-learning/env.sh
 export PYTHONPATH="$NAV_OPEN_CAMPAIGN/source:$PART_POLICY_ROOT/MolmoBot/MolmoBot:$PART_POLICY_ROOT/molmospaces"
 export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl MUJOCO_EGL_DEVICE_ID=0
 export LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2
