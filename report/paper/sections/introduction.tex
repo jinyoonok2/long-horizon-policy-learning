@@ -1,0 +1,56 @@
+\section{Introduction}
+\label{sec:intro}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_chain_episode}
+  \caption{One Qwen-supervised chain episode with an injected parking error. Panels (a)--(d) are the
+  door task (Sections~\ref{sec:method}--\ref{sec:experiments}); (e)--(f) come from the chain extension
+  (Section~\ref{sec:chain}).
+  (a)~Navigation ends at the wrong pose. (b)~MolmoBot's opening attempt misses the handle.
+  (c)~Qwen chooses recover; the scripted recovery backs up 0.45\,m with the arms at home.
+  (d)~After re-navigating, the second attempt pushes the door open. (e)~Traverse through the doorway.
+  (f)~MolmoBot's pick lifts the remote control 22\,cm, so the task is done. But Qwen says stop
+  instead of finish. This is Qwen's one missed finish in Table~\ref{tab:chain}.}
+  \label{fig:chain_episode}
+\end{figure}
+
+Many household tasks need several skills in a row. To fetch a cup from the next room, a mobile robot
+must drive to the door, open it, go through, and grasp the cup. Strong pretrained policies now exist
+for single skills such as opening a door or picking an object~\citep{deshpande2026molmobot}.
+Chaining them is still hard, because each skill can fail without noticing it. Navigation can park the
+robot at a bad pose, and the opening policy then misses the handle. A fixed schedule, which runs each
+skill for a set time, cannot tell failure from success. It keeps going and reports success while the
+door is still closed.
+
+This problem is common in our experiments. When we make navigation stop at a wrong pose (a
+\emph{parking error}), a fixed schedule claims
+that the door is open while it is still closed in 22 of 31 runs. In a door-to-pick chain, it claims
+completion with no object picked in 29 of 44 runs. Such false finishes are worse than honest failures,
+because the user believes the task is done.
+
+We add a supervisor on top of the skills (Figure~\ref{fig:chain_episode}). The supervisor is a
+vision-language model (VLM) that sees only what the robot sees: head and wrist camera images, joint
+states, and the commands it gave before. It never sees simulator success flags. Every 0.5\,s it
+chooses one command: keep the current skill, start the next skill, recover, finish, or stop. This keeps the strong pretrained skills and adds what is
+missing: knowing when a skill has failed and what to do next.
+
+We first build and test the supervisor on the door task: drive to a door and open it
+(Sections~\ref{sec:method} and~\ref{sec:experiments}). After the course presentation, we added two parts
+(Section~\ref{sec:additions}): a learned handle locator for map-free navigation, and a door-to-pick
+chain with a traverse skill, a pick skill and a new supervisor.
+
+Our contributions are:
+\begin{itemize}
+  \item A Qwen3.5-4B supervisor fine-tuned with LoRA on hindsight labels for teacher,
+  injected-failure and DAgger episodes. On 31 held-out houses, our second model raises success over the
+  first from 12 to 22 runs (normal start) and from 3 to 14 (parking error).
+  After a parking error it falsely claims success in 2 runs, against 22 for a fixed schedule.
+  \item A learned handle locator for the final approach after map-free NavDP
+  navigation~\citep{cai2025navdp}. With the fixed schedule as supervisor, it reaches 51 successes in
+  100 runs, close to an oracle handle position (56) and far above no alignment (16).
+  \item An extension to a door $\rightarrow$ traverse $\rightarrow$ pick chain. The supervisor never falsely
+  claims success, but it also rarely confirms a real pick. Full successes are rare: the pretrained pick policy succeeds at only 15\% of the
+  chain's targets, against 38\% on its own benchmark. We test two likely causes; neither explains the gap.
+\end{itemize}
+

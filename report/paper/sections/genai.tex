@@ -1,0 +1,26 @@
+\section{Use of Generative AI}
+\label{app:genai}
+
+We used Claude (Anthropic) through the Claude Code coding assistant throughout the project.
+It helped in the following ways.
+\begin{itemize}
+  \item \textbf{Data.} It helped merge several existing door datasets that we had not been using, such as
+  recorded MolmoBot door demonstrations and earlier opening rollouts, into one training set with a
+  shared format and shared labels (Section~\ref{sec:data}).
+  \item \textbf{Model settings.} It recommended the model configuration and the detailed training
+  settings, such as the LoRA targets and the training schedule, and explained why each choice should
+  help. The author decided which ones to use.
+  \item \textbf{Visualization.} It helped redesign the charts and the method diagram in a clean, plain
+  style. For figures made from simulator images, it suggested layouts that are easier to read, such as
+  lettered panels and markers for the true and estimated handle positions.
+  \item \textbf{Code.} It helped write and debug code and run the experiments.
+  \item \textbf{Writing.} It helped draft and refine the text of this report.
+\end{itemize}
+
+The simulator figures are
+renders or camera frames of recorded simulator states; no figure is a generated image. The author chose
+the research questions, the experiments and the design decisions, reviewed the results, and is
+responsible for the final text.
+
+Qwen3.5-4B is part of the method itself (the supervisor, Section~\ref{sec:method}); it was not used to
+write this report.

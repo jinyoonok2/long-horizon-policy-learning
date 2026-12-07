@@ -1,0 +1,10 @@
+\section{Future Work}
+\label{sec:future}
+
+We plan to make this study larger and more realistic. First, we will generate thousands of long task
+chains (navigate, open a door, navigate, pick) in many more houses. Each chain will run in one continuous
+simulation, and some will include injected failures and recoveries. Second, the supervisor and the
+skills will use only what a real robot has: the instruction, its own cameras and joint sensors, and a map
+it builds itself. Simulator state will be used only for expert demonstrations, labels and evaluation.
+The larger chain data should also teach the supervisor to confirm a real pick. Finally, we want to find
+the cause of the pick gap.

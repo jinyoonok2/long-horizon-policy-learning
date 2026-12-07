@@ -1,0 +1,12 @@
+comparison,pairs,only_first,only_second,mcnemar_p
+learned handle locator vs oracle handle (face from 1.2-1.5 m),100,10,15,0.424
+learned handle locator vs oracle approach pose,100,20,12,0.215
+learned handle locator vs none,100,39,4,3.11e-08
+oracle handle (face from 1.2-1.5 m) vs none,100,44,4,1.51e-09
+A* Qwen v2 vs Qwen v1 (normal),31,13,3,0.0213
+A* Qwen v2 vs Qwen v1 (parking_error),31,11,0,0.000977
+A* Qwen v2 vs Fixed schedule (normal),31,3,6,0.508
+A* Qwen v2 vs Fixed schedule (parking_error),31,8,3,0.227
+pick: Chain targets v7 (datagen rules) vs Chain targets v6 (used in the chain),36,5,4,1.0
+pick: Benchmark target + door-episode start vs Official pick benchmark (held-out houses),40,8,8,1.0
+pick: Chain v6 target + benchmark start vs Chain targets v6 (used in the chain),40,5,2,0.453

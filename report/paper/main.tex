@@ -1,0 +1,58 @@
+\documentclass{article}
+
+% CS 6501 final report in the CoRL 2026 format (7-9 pages + references).
+% 'preprint' shows the author and leaves out the CoRL conference footnote,
+% since this is a course report, not a CoRL submission.
+\usepackage[preprint]{corl_2026}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{placeins} % \FloatBarrier: place all figures before the contributions and references
+
+\graphicspath{{figures/}}
+
+% Let figures and tables sit on the page where they are first mentioned.
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\textfraction}{0.15}
+\renewcommand{\floatpagefraction}{0.75}
+\setcounter{topnumber}{3}
+\setcounter{bottomnumber}{2}
+\setcounter{totalnumber}{4}
+
+\title{Failure-Aware VLM Supervision for Mobile Door Opening with MolmoBot}
+
+\author{
+  Jinyoon Kim\\
+  Department of Computer Science\\
+  University of Virginia\\
+}
+
+\begin{document}
+\maketitle
+\suppressfloats[t] % no figure above the title on page 1
+
+\begin{abstract}
+\input{sections/abstract}
+\end{abstract}
+
+\keywords{Mobile manipulation, Vision-language supervision, Failure recovery}
+
+\input{sections/introduction}
+\input{sections/related_work}
+\input{sections/method}
+\input{sections/experiments}
+\input{sections/additions}
+\input{sections/limitations}
+\input{sections/future_work}
+\input{sections/conclusion}
+\FloatBarrier
+\input{sections/contributions}
+
+\bibliography{references}
+
+\clearpage
+\appendix
+\input{sections/genai}
+
+\end{document}

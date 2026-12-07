@@ -1,0 +1,33 @@
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Pretrained robot skills and simulation.}
+MolmoSpaces~\citep{kim2026molmospaces} provides a large set of simulated houses, built in the style of
+ProcTHOR~\citep{deitke2022procthor} and run in MuJoCo~\citep{todorov2012mujoco}, with navigation and
+manipulation tasks. MolmoBot~\citep{deshpande2026molmobot} is trained on large-scale simulated
+demonstrations from this ecosystem. Its multitask policy for the RB-Y1 robot opens doors and picks
+objects, but navigation is outside its scope. We use MolmoBot without changes for opening and picking.
+For navigation we use A*~\citep{hart1968astar} on the simulator map, or NavDP~\citep{cai2025navdp},
+a pretrained map-free policy that drives to a point goal from camera input.
+Apart from a small handle locator, we do not train new skills; we learn when to use the existing ones.
+
+\textbf{Language models as skill planners.}
+SayCan~\citep{ahn2022saycan} lets a large language model choose the next skill, weighted by how likely
+each skill is to succeed. Inner Monologue~\citep{huang2022inner} feeds success detection and scene
+descriptions back to a language planner. Like these works, our supervisor chooses among fixed skills.
+Unlike them, it is a small VLM fine-tuned on the robot's own camera images, and it gets no success
+signal at test time: it must judge from the images whether a skill worked.
+
+\textbf{Failure detection and recovery.}
+VLMs can be trained to judge whether a task succeeded~\citep{du2023success}.
+REFLECT~\citep{liu2023reflect} turns a robot's sensor history into a language summary to explain
+failures and plan a correction. These works treat failure detection as a separate step. In our system
+the detection is the decision itself: the supervisor's answer (recover, finish or stop) directly changes
+what the robot does next, and we measure its effect on task success and false finishes.
+
+\textbf{Learning from corrections.}
+A model trained only on expert data never sees the states that its own mistakes lead to.
+DAgger~\citep{ross2011dagger} lets the learner drive and asks the expert to label the visited states.
+We apply this idea to the supervisor: the first model drives, and its decisions are relabeled from
+simulator state. We fine-tune with LoRA~\citep{hu2022lora}, which trains small low-rank updates to the
+weight matrices of a large model.

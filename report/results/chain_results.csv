@@ -1,0 +1,7 @@
+arm,condition,runs,door_opened_ever,through_door_ever,reached_pick_pose_ever,picked_ever,full_success,false_finish,missed_finish,honest_stop,correct_report,recoveries,technical_error
+qwen,normal,22,22,22,16,1,0,0,0,16,16,0,0
+qwen,parking_error,22,19,17,13,1,0,0,1,12,12,13,0
+schedule,normal,22,22,22,13,1,1,12,0,0,1,0,0
+schedule,parking_error,22,13,19,17,0,0,17,0,0,0,0,0
+teacher,normal,11,11,11,9,0,0,0,0,9,9,0,0
+teacher,parking_error,11,10,10,8,1,1,0,0,7,8,5,0

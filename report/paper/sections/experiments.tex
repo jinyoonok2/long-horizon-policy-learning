@@ -1,0 +1,60 @@
+\section{Door Task Experiments}
+\label{sec:experiments}
+
+\subsection{Setup}
+\textbf{Houses.} We use three separate house sets. Supervisors train on training houses; checkpoints are
+chosen on calibration houses. The door task is tested on 31 unseen development houses.
+
+\textbf{Supervisors compared.} All supervisors use the same skills and the same arrival handoff.
+The \emph{fixed schedule} starts opening when navigation reports arrival, says finish after 40\,s of
+opening, and never recovers. It reads only the navigation arrival signal.
+\emph{Zero-shot Qwen} is Qwen3.5-4B without fine-tuning. \emph{Qwen v1} and \emph{v2} are our door
+supervisors.
+
+\textbf{Metrics.} \emph{Success}: the supervisor says finish and the task is done at that moment.
+\emph{False finish}: it says finish but the task is not done. \emph{Missed finish}: the task is done
+when the run ends, but the supervisor never said finish. \emph{Correct final report}: it says finish when the
+task is done, or stop when it is not. If a skill reaches its time limit before the supervisor says finish or stop, the run has no final report;
+this counts as incorrect. We report Wilson 95\% intervals~\citep{wilson1927} and paired exact McNemar
+tests~\citep{mcnemar1947} over runs with the same house and start. \emph{Discordant} runs are paired runs
+where only one of the two methods succeeds.
+
+\subsection{A* navigation}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_door_astar}
+  \caption{Door task with A* navigation on 31 development houses. Each house runs once from a normal
+  start (blue) and once with a parking error (orange), so each bar counts runs out of 31; the two colors
+  are separate runs and do not add up. Whiskers: Wilson 95\% intervals. After a parking error, the
+  fixed schedule falsely claims success in 22 of 31 runs, and Qwen v2 in 2.}
+  \label{fig:door_astar}
+\end{figure}
+
+Figure~\ref{fig:door_astar} shows the main result. Qwen without fine-tuning never succeeds: in 21 normal
+runs the door opened, but it never said finish. Fine-tuning with teacher labels (v1) gives 12 successes from a normal
+start but only 3 with a parking error. Qwen v2 reaches 22 and 14 ($p=0.021$ and $p=0.001$ against v1).
+Seven of v2's 14 parking-error successes come after a recovery that it started itself.
+Against the fixed schedule, v2 is not significantly different in success (22 vs 25, $p=0.51$; 14 vs 9,
+$p=0.23$). The difference is in honesty: after a parking error, the schedule claims the door is open while it
+is closed in 22 of 31 runs, and v2 in 2. From a normal start, v2 still falsely finishes in 5 runs
+(schedule 6). After a parking error, its main error is the opposite one: in 5 runs the door opened but v2
+never said finish.
+
+\begin{table}[t]
+  \centering
+  \caption{Door task with pretrained NavDP navigation (31 development houses). Successes per 31 runs;
+  false finishes in parentheses.}
+  \label{tab:door_navdp}
+  \small
+  \input{tables/tab_door_navdp}
+\end{table}
+
+\subsection{NavDP navigation}
+
+We replace A* with the pretrained NavDP and keep the same v2 supervisor, without retraining
+(Table~\ref{tab:door_navdp}). With the \emph{oracle approach pose}, the robot uses its true simulator pose after NavDP to drive exactly
+to its navigation goal. Success from a normal start is then lower than with A* (schedule 18 vs 25, v2 15 vs 22), and
+v2 again cuts false finishes after a parking error (2 vs 15 for the schedule). Without any
+final alignment, success drops to 2--7 of 31 for both supervisors: NavDP stops near the door, but rarely
+where MolmoBot can open it. Section~\ref{sec:locator} replaces this oracle with a learned handle locator.

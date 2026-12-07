@@ -1,0 +1,10 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+We added a fine-tuned vision-language supervisor on top of fixed robot skills. From the robot's own
+sensors, it detects failed door openings, starts recoveries, and reports failures more honestly. After a parking error, it falsely claims success in 2 of 31 runs, against 22 for a
+fixed schedule. Better data and LoRA targets raised its success from 12 to 22 runs, and from 3 to 14
+after a parking error.
+After map-free navigation, a learned handle locator nearly matches the oracle handle position (51 vs 56).
+Extending the system to a door-to-pick chain showed the next bottlenecks: the pretrained pick policy often fails at new targets,
+and the supervisor rarely confirms a real pick.

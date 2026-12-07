@@ -1,0 +1,119 @@
+\section{Method}
+\label{sec:method}
+
+\subsection{Task and setting}
+We work in MolmoSpaces~\citep{kim2026molmospaces} (MuJoCo~\citep{todorov2012mujoco}, ProcTHOR-style
+houses~\citep{deitke2022procthor}) with the Rainbow RB-Y1, a two-arm mobile manipulator with a head
+camera and two wrist cameras. The robot acts at 10\,Hz.
+In the \emph{door task}, the instruction names a door; the robot must drive to it and open it.
+The simulator judges success: the door is open past the task's threshold.
+Section~\ref{sec:chain} later extends this task with a traverse and a pick.
+A \emph{case} is one task in one house, taken from a MolmoBot door episode. Navigation drives to the
+\emph{approach pose}: the robot's start pose in that episode. Every case runs twice: from a normal start,
+and with a \emph{parking error}. In the latter, the first navigation ends 0.45\,m back, 0.35\,m to the
+side and turned by 0.6\,rad from the approach pose, so the first opening attempt usually fails.
+
+\subsection{A supervisor over fixed skills}
+
+\begin{table}[t]
+  \centering
+  \caption{Supervisor commands and the hindsight rules that label them in training. Labels read simulator
+  state after the fact; the model never sees this state. Moments near a rule's threshold, where the right command is not yet clear, are dropped.}
+  \label{tab:commands}
+  \small
+  \begin{tabular}{lll}
+    \toprule
+    Command & Effect & Training label rule \\
+    \midrule
+    continue & keep the current skill & none of the rules below applies \\
+    open & start MolmoBot opening & robot within 8\,cm and 0.12\,rad of the approach pose \\
+    recover & release, back off, arms home & no door progress for 15\,s in an opening attempt \\
+    navigate & drive to the door again & the recovery has finished \\
+    finish & end and report success & the door is open \\
+    stop & end and report failure & the opening fails again after two recoveries \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.75\linewidth]{fig_method}
+  \caption{The supervisor. Every 0.5\,s, Qwen3.5-4B reads the camera images and joint states and chooses
+  one command: start a skill (navigate, open, recover) or end the episode (finish, stop). It can also keep
+  the current skill (continue).}
+  \label{fig:method}
+\end{figure}
+
+The system has two levels (Figure~\ref{fig:method}). Skills produce robot actions; the supervisor only
+chooses which skill runs and when the episode ends. A command is a small output, so a small model is
+enough, and a skill can be swapped (A* for NavDP) without changing the supervisor.
+
+\textbf{Skills.}
+\emph{Navigate} drives to the door with A* on the simulator map, or with the pretrained NavDP
+policy~\citep{cai2025navdp} (map-free, point goal).
+\emph{Open} runs the pretrained MolmoBot RB-Y1 multitask policy~\citep{deshpande2026molmobot};
+we do not fine-tune it.
+\emph{Recover} is scripted: it releases the handle, backs away and moves the arms home.
+With NavDP, an \emph{align} step places the robot at the approach pose before opening
+(Section~\ref{sec:experiments}); Section~\ref{sec:locator} later replaces it with a learned step.
+
+\textbf{Inputs and outputs.}
+The supervisor is Qwen3.5-4B~\citep{qwen2026qwen35}. It is queried every 0.5\,s. Its input is the
+instruction, head camera images from the last 6\,s, the current wrist camera images, the joint states
+(without the base pose), the current skill, and the list of its earlier commands. It does not see
+simulator success flags, door angles or object positions. Its output is one command
+(Table~\ref{tab:commands}). We compute the probability of each command allowed in the current skill and take
+the most likely one. To avoid switching on a single noisy answer, a switch (open, recover, finish
+or stop) needs a probability of at least 0.9 on two queries in a row.
+
+\textbf{Arrival handoff.}
+When a driving skill reports that it reached its goal, the next skill starts without asking the
+supervisor (navigate $\rightarrow$ open). The supervisor is not
+asked while a driving skill runs; every other decision belongs to it. We added this rule after testing our first model (v1, Section~\ref{sec:data}) without it. When v1 also
+decided arrival, it succeeded in only 5 of 31 normal runs and falsely claimed success in 17. With the
+handoff and the 0.9 threshold, it succeeded in 12 and falsely claimed success in 4. Note that with a parking
+error, navigation reports arrival at the wrong pose, so the supervisor must still detect the failed
+opening that follows.
+
+\subsection{Training data and labels}
+\label{sec:data}
+All supervisor data come from training houses. A privileged teacher, which reads simulator state, drives
+the robot through whole episodes. Normal episodes show the clean sequence. In other episodes we
+inject a failure (a wrong parking pose or an opening started too early), and the teacher recovers.
+After each episode, every query is labeled in hindsight with the rules in Table~\ref{tab:commands}.
+For the improved door supervisor (v2) we then add DAgger corrections~\citep{ross2011dagger}: the first
+model (v1) drives in training houses, and every decision it faced is relabeled with the same rules.
+These states, such as a late or missed recovery, never appear in teacher episodes.
+The v2 data have 2,402 episodes (774 normal, 1,328 with injected failures, 300 DAgger), plus MolmoBot
+door demonstrations and opening rollouts, for 21,124 labeled decisions; v1 used 974 episodes and
+11,037 decisions.
+
+\subsection{Training}
+
+\begin{table}[t]
+  \centering
+  \caption{Door supervisor training. Offline scores are on 867 held-out calibration decisions from
+  20 houses, the same set for v1 and v2.}
+  \label{tab:training}
+  \small
+  \begin{tabular}{lcc}
+    \toprule
+     & v1 & v2 \\
+    \midrule
+    Training decisions & 11,037 & 21,124 \\
+    DAgger corrections & no & yes \\
+    LoRA targets & attention, 8 of 32 layers & all linear layers \\
+    Epochs & 1 & 2 \\
+    Offline macro F1 & 0.82 & 0.88 \\
+    Offline finish F1 & 0.64 & 0.76 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+We fine-tune with LoRA~\citep{hu2022lora} (rank 16, alpha 32, dropout 0.05, learning rate
+$10^{-4}$). The checkpoint with the best macro F1 on held-out calibration houses is used
+(Table~\ref{tab:training}). Qwen v1 had a configuration error: its LoRA targets matched only the attention
+projections of the 8 full-attention layers in Qwen3.5's hybrid design (about 3M parameters).
+Qwen v2 adapts all linear layers in all 32 layers (about 30M parameters) and also uses more data,
+so we cannot separate the two effects.
+

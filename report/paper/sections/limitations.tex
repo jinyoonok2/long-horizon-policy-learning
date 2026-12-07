@@ -1,0 +1,7 @@
+\section{Limitations}
+\label{sec:limitations}
+Several skills still use simulator state: A* uses the map and the robot pose, the recovery checks
+clearance in the simulator, and the locator needs the robot pose to drive. MolmoBot was trained on
+the same house sets, so our test houses are new only to the supervisor and the locator. NavDP is not fine-tuned.
+Stop labels are rare in the door data. All results
+are in simulation, with small evaluation sets (31, 50 and 11 houses) and one or two runs per case.

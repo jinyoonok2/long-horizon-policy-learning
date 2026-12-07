@@ -4,6 +4,10 @@
 > tag `course-final`. New work (baseline version for Yan's paper) continues on
 > branch `baseline`, checked out at
 > `/u/xna8aw/workspace/part-aware-policy-learning-baseline`; see its README.
+>
+> **Final report.** [report/](report/) holds the submitted PDF, its LaTeX source
+> (`report/paper`; `make` builds it), and the scripts and result tables behind
+> its numbers, tables and charts (`report/results`, `report/charts`, `report/frames`).
 
 Course task: RB-Y1 navigation → door opening (→ traverse → pick) with a learned
 skill supervisor and replaceable navigation/opening executors.

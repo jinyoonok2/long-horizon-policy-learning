@@ -1,0 +1,8 @@
+condition,runs,success,success_rate,ci_low,ci_high,technical
+Released training starts (train houses),30,17,0.567,0.392,0.726,0
+Official pick benchmark (held-out houses),40,15,0.375,0.242,0.53,0
+Chain targets v3,36,2,0.056,0.015,0.181,0
+Chain targets v6 (used in the chain),40,6,0.15,0.071,0.291,0
+Chain targets v7 (datagen rules),36,7,0.194,0.098,0.35,0
+Benchmark target + door-episode start,40,15,0.375,0.242,0.53,0
+Chain v6 target + benchmark start,40,9,0.225,0.123,0.375,0

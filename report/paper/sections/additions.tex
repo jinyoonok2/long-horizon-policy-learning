@@ -1,0 +1,150 @@
+\section{Additions After the Presentation}
+\label{sec:additions}
+
+After the course presentation, we added a learned handle locator (Section~\ref{sec:locator}) and
+extended the door task to a door-to-pick chain (Sections~\ref{sec:chain}--\ref{sec:pickfail}).
+
+\subsection{Learned final alignment}
+\label{sec:locator}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.75\linewidth]{fig_alignment_success}
+  \caption{Final alignment (Section~\ref{sec:locator}) after map-free NavDP navigation, 50 houses $\times$ (normal + parking error)
+  = 100 runs per method, fixed-schedule supervisor. Whiskers: Wilson 95\% intervals. The learned locator
+  is close to the oracle handle position ($p=0.42$).}
+  \label{fig:alignment_success}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_locator_examples}
+  \caption{Handle locator on calibration houses (not used for training). White ring: true handle (simulator label);
+  orange cross: locator estimate (robot-frame $x, y$ drawn at the true handle height). Position
+  errors 13, 2, 3 and 8\,cm (left to right); median over all calibration frames 6\,cm (Section~\ref{sec:locator}).}
+  \label{fig:locator_examples}
+\end{figure}
+
+\textbf{Method.} Section~\ref{sec:experiments} showed that NavDP stops near the door, but rarely where
+MolmoBot can open it. MolmoBot's door data start with the robot facing the handle from 1.2--1.5\,m.
+We therefore learn the final alignment. When NavDP is close to its goal,
+a locator estimates the handle position from the head camera. The robot then drives to face the
+handle from 1.2--1.5\,m. If the handle is not in view, the robot turns in place to find it.
+Estimates from several frames are averaged.
+
+The locator is a ResNet-18~\citep{he2016resnet} (ImageNet weights, a fourth input channel for depth). From
+a 224\,px RGB-D head image it predicts the handle's position in the robot frame and whether the handle is
+visible. The training data are 17,160 frames from 286 training houses. The robot is placed at sampled
+poses near the door. Half are close to the approach pose with any heading. The other half are
+0.7--2.6\,m from the handle and roughly face it. Labels come from the simulator. The locator is trained for 20 epochs.
+
+\textbf{Results.} To isolate the alignment step, all runs use the fixed schedule as the supervisor, on
+the 31 development houses and 19 of the calibration houses (50 houses; Figure~\ref{fig:alignment_success}). Without alignment, 16 of 100 runs succeed. Both oracles read the
+simulator. Driving to the oracle approach pose gives 43, and facing the true handle position from
+1.2--1.5\,m (\emph{oracle handle position}) gives 56. Our learned
+locator gives 51. This is not distinguishable from the oracle handle (10 vs 15 discordant runs, $p=0.42$)
+and far above no alignment (39 vs 4, $p<10^{-7}$).
+The locator tells whether the handle is in view with 94\% accuracy, and its median position error is 6\,cm
+(90th percentile 15\,cm) on 1,140 calibration frames (Figure~\ref{fig:locator_examples}).
+Facing the handle beats the approach pose (56 vs 43) only after a parking error (27 vs 16 of 50; normal
+starts 29 vs 27). There, the navigation goal is shifted; facing the handle removes the shift.
+
+\subsection{Door-to-pick chain: what we added}
+\label{sec:chain}
+
+\begin{table}[t]
+  \centering
+  \caption{Chain evaluation on 11 houses, normal and parking-error starts combined. Door opened to Picked
+  count runs that reached each stage at some point; `through door' can exceed `door opened'
+  because the robot can push past a partly opened door. Picked: the pick succeeded at some point, even if
+  the object was lost later.}
+  \label{tab:chain}
+  \small
+  \setlength{\tabcolsep}{5pt}
+  \input{tables/tab_chain}
+\end{table}
+
+In the \emph{chain task}, the robot must also drive through
+the opened door and pick up a named object in the next room. The simulator judges
+success: the object is lifted at least 5\,cm, touches the robot and touches nothing else.
+
+\textbf{Skills and commands.} Navigation (A*) and opening work as in the door task. Two skills are new.
+\emph{Traverse} is scripted: it releases the door, moves the arms home, and drives along the A* grid
+route through the doorway to the \emph{pick pose}, 0.5--0.7\,m from the object and facing it.
+\emph{Pick} runs the same pretrained MolmoBot policy as opening. The supervisor gets two new commands:
+traverse, labeled when the door is open, and pick, labeled when the robot is at the pick pose. Finish
+now means that the object is picked, and stop also covers a failed pick. As in the door task, arrival
+starts the next skill (traverse $\rightarrow$ pick).
+
+\textbf{Chain supervisor.} We train a separate supervisor, \emph{Qwen chain}, in the same way as v2
+(LoRA on all linear layers, 2 epochs). It uses 21,893 decisions from 1,084 training houses.
+They combine about half of the v2 door data (finish at an open door relabeled as traverse),
+full-chain teacher episodes with and without a parking error, and MolmoBot pick demonstrations for
+finish labels.
+The checkpoint is chosen on 1,338 calibration decisions from 39 houses.
+
+\textbf{Evaluation.} The chain is tested on 11 houses that are not in the chain supervisor's training or
+calibration data. Each case again runs from a normal start and with a parking error before the door.
+Qwen chain and the schedule run each case twice per start (44 runs each). The \emph{privileged teacher}, which reads simulator state, runs once per
+start as a reference (22 runs).
+In the chain, the fixed schedule starts traverse after 40\,s of opening, picks on arrival, and says
+finish after 30\,s of picking.
+
+\subsection{Chain results}
+
+\begin{table}[t]
+  \centering
+  \caption{Finish decisions on 76 recorded pick segments. Each starts from a state in MolmoBot's
+  released pick data, in a house not used for supervisor training. By MolmoBot's success check, the pick
+  succeeds at some point in 42 segments and still holds at the segment's end in 9. A finish is correct only while
+  the pick holds, so stop can be correct after a pick.}
+  \label{tab:pick_segment}
+  \small
+  \input{tables/tab_pick_segment}
+\end{table}
+
+Table~\ref{tab:chain} shows the chain results. The door part works
+well: Qwen opens the door in 41 of 44 runs (schedule 35), with 13 recoveries after parking errors.
+The pick then rarely succeeds: an object
+is picked in 2 of 44 Qwen runs, 1 of 44 schedule runs and 1 of 22 teacher runs.
+Qwen never claims a false finish and stops honestly when the pick
+fails, so its final report is correct in 28 of 44 runs. Most other Qwen runs end when a skill reaches its
+time limit before Qwen decides. The schedule claims completion with no object picked in 29 of 44 runs,
+and its final report is correct only once.
+
+Since real picks are rare in the chain, we test finish decisions on 76 recorded pick segments
+(Table~\ref{tab:pick_segment}). We replay each segment
+and ask each supervisor at every query time. Qwen again never claims a false finish, but it says finish
+in only 1 of the 42 segments where the pick succeeds; it misses a correct finish in 10, mostly by saying stop. Its offline scores did not show this problem (macro F1 0.93, finish F1 0.82).
+A likely cause is the training data: only 65 of the 927 finish labels come from real chain episodes;
+the rest come from MolmoBot pick demonstrations, which start from different poses and scenes.
+
+\subsection{Why picks fail in the chain}
+\label{sec:pickfail}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_pick_diagnosis}
+  \caption{MolmoBot pick success with the same checkpoint and budget (400 actions); whiskers: Wilson
+  95\% intervals. Success drops from 38\% on the official held-out benchmark to 15\% at chain targets.}
+  \label{fig:pick_diagnosis}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_pick_examples}
+  \caption{MolmoBot pick at two chain targets (both bowls), head camera at the start, middle and
+  end. Top: success after 137 actions (bowl on a coffee table, 0.81\,m high). Bottom: failure after
+  400 actions (bowl on low furniture, 0.46\,m high).}
+  \label{fig:pick_examples}
+\end{figure}
+
+The same MolmoBot checkpoint with the same budget (400 actions) succeeds in 17 of 30 episodes from its released
+training data and in 15 of 40 episodes of the official held-out benchmark (38\%). At chain targets, it succeeds in only 6 of 40
+(15\%; Figures~\ref{fig:pick_diagnosis} and~\ref{fig:pick_examples}). We tested two causes.
+\emph{Target placement}: we placed chain targets with MolmoBot's own data-generation rules (object height,
+base distance and clearance). Success stays low (7/36 vs 6/40; 5 vs 4 discordant, $p=1$).
+\emph{Robot start}: we swapped the start posture and camera settings between benchmark and chain
+episodes. Benchmark targets with the chain start still succeed in 15 of 40, and chain targets with the
+benchmark start in 9 of 40 (vs 6; $p=0.45$). Neither explains the gap. Two causes remain untested: the benchmark keeps only
+episodes that a motion planner solved, and the scenes and objects differ.

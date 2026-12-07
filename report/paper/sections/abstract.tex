@@ -1,0 +1,11 @@
+Long mobile manipulation tasks are often built by chaining pretrained skills, but a fixed schedule
+cannot tell when a skill has failed. We add a vision-language supervisor that sees only the robot's
+cameras, joints and past commands, and chooses the next skill, a recovery, finish or stop.
+It is a Qwen3.5-4B model fine-tuned with LoRA on teacher episodes, injected failures and DAgger
+corrections, labeled in hindsight from simulator state.
+When we make navigation stop at a wrong pose, it falsely claims success in 2 of 31 held-out door
+runs, against 22 for a fixed schedule.
+A learned handle locator also brings map-free navigation close to an oracle handle position.
+In a longer door-to-pick chain, the supervisor never falsely claims success, but full successes are
+rare: the pretrained pick policy often fails, and the supervisor rarely confirms a real pick.
+GitHub link: \url{https://github.com/jinyoonok2/long-horizon-policy-learning}

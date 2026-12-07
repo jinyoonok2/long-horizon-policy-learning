@@ -1,0 +1,29 @@
+table,arm,condition,runs,success,success_rate,ci_low,ci_high,false_finish,missed_finish,recovered_success,technical,source,alignment
+door_astar,Fixed schedule,normal,31,25,0.806,0.637,0.908,6,0,0,0,live_dev40_20261126_01/*_schedule,
+door_astar,Fixed schedule,parking_error,31,9,0.29,0.161,0.466,22,0,0,0,live_dev40_20261126_01/*_schedule,
+door_astar,Qwen3.5-4B zero-shot,normal,31,0,0.0,-0.0,0.11,0,21,0,0,live_dev40_20261126_01/*_qwen4b_base_ab,
+door_astar,Qwen3.5-4B zero-shot,parking_error,31,0,0.0,-0.0,0.11,0,9,0,0,live_dev40_20261126_01/*_qwen4b_base_ab,
+door_astar,Qwen v1 (LoRA),normal,31,12,0.387,0.237,0.562,4,7,0,0,live_dev40_20261126_01/*_qwen4b_trained_ab,
+door_astar,Qwen v1 (LoRA),parking_error,31,3,0.097,0.033,0.249,2,8,0,0,live_dev40_20261126_01/*_qwen4b_trained_ab,
+door_astar,Qwen v2 (LoRA + DAgger),normal,31,22,0.71,0.534,0.839,5,3,0,0,live_dev_v2_20261128_01/*_qwen4b_v2_ab,
+door_astar,Qwen v2 (LoRA + DAgger),parking_error,31,14,0.452,0.292,0.622,2,5,7,0,live_dev_v2_20261128_01/*_qwen4b_v2_ab,
+door_navdp,Fixed schedule,normal,31,18,0.581,0.408,0.736,8,0,0,0,live_dev_navdp_20261128_01/*_schedule_navdp,oracle approach pose
+door_navdp,Fixed schedule,parking_error,31,11,0.355,0.211,0.531,15,0,0,0,live_dev_navdp_20261128_01/*_schedule_navdp,oracle approach pose
+door_navdp,Qwen v2 (LoRA + DAgger),normal,31,15,0.484,0.32,0.652,5,3,0,0,live_dev_navdp_20261128_01/*_qwen4b_v2_navdp,oracle approach pose
+door_navdp,Qwen v2 (LoRA + DAgger),parking_error,31,12,0.387,0.237,0.562,2,4,7,0,live_dev_navdp_20261128_01/*_qwen4b_v2_navdp,oracle approach pose
+door_navdp,Fixed schedule,normal,31,7,0.226,0.114,0.398,21,0,0,0,live_dev_navdp_noalign_20261129_01/*_schedule_navdp_noalign,none
+door_navdp,Fixed schedule,parking_error,31,6,0.194,0.092,0.363,20,0,0,0,live_dev_navdp_noalign_20261129_01/*_schedule_navdp_noalign,none
+door_navdp,Qwen v2 (LoRA + DAgger),normal,31,4,0.129,0.051,0.289,4,3,0,0,live_dev_navdp_noalign_20261129_02/*_qwen4b_v2_navdp_noalign,none
+door_navdp,Qwen v2 (LoRA + DAgger),parking_error,31,2,0.065,0.018,0.207,1,1,1,0,live_dev_navdp_noalign_20261129_02/*_qwen4b_v2_navdp_noalign,none
+alignment_50,none,normal,50,9,0.18,0.098,0.308,34,0,0,0,live_dev_navdp_noalign_20261129_01/*_schedule_navdp_noalign; live_cal_navdp_align_20261204_01/*_schedule_navdp_none,
+alignment_50,none,parking_error,50,7,0.14,0.07,0.262,34,0,0,0,live_dev_navdp_noalign_20261129_01/*_schedule_navdp_noalign; live_cal_navdp_align_20261204_01/*_schedule_navdp_none,
+alignment_50,none,pooled,100,16,0.16,0.101,0.244,68,0,0,0,live_dev_navdp_noalign_20261129_01/*_schedule_navdp_noalign; live_cal_navdp_align_20261204_01/*_schedule_navdp_none,
+alignment_50,oracle approach pose,normal,50,27,0.54,0.404,0.67,14,0,0,0,live_dev_navdp_20261128_01/*_schedule_navdp; live_cal_navdp_align_20261204_01/*_schedule_navdp_approach,
+alignment_50,oracle approach pose,parking_error,50,16,0.32,0.208,0.458,25,0,0,0,live_dev_navdp_20261128_01/*_schedule_navdp; live_cal_navdp_align_20261204_01/*_schedule_navdp_approach,
+alignment_50,oracle approach pose,pooled,100,43,0.43,0.337,0.528,39,0,0,0,live_dev_navdp_20261128_01/*_schedule_navdp; live_cal_navdp_align_20261204_01/*_schedule_navdp_approach,
+alignment_50,oracle handle (face from 1.2-1.5 m),normal,50,29,0.58,0.442,0.706,12,0,0,0,live_dev_navdp_handle_20261202_01/*_schedule_navdp_handle; live_cal_navdp_align_20261204_01/*_schedule_navdp_handle,
+alignment_50,oracle handle (face from 1.2-1.5 m),parking_error,50,27,0.54,0.404,0.67,11,0,0,0,live_dev_navdp_handle_20261202_01/*_schedule_navdp_handle; live_cal_navdp_align_20261204_01/*_schedule_navdp_handle,
+alignment_50,oracle handle (face from 1.2-1.5 m),pooled,100,56,0.56,0.462,0.653,23,0,0,0,live_dev_navdp_handle_20261202_01/*_schedule_navdp_handle; live_cal_navdp_align_20261204_01/*_schedule_navdp_handle,
+alignment_50,learned handle locator,normal,50,27,0.54,0.404,0.67,15,0,0,0,live_dev_navdp_learned_20261202_01/*_schedule_navdp_learned; live_cal_navdp_align_20261204_01/*_schedule_navdp_learned,
+alignment_50,learned handle locator,parking_error,50,24,0.48,0.348,0.615,16,0,0,0,live_dev_navdp_learned_20261202_01/*_schedule_navdp_learned; live_cal_navdp_align_20261204_01/*_schedule_navdp_learned,
+alignment_50,learned handle locator,pooled,100,51,0.51,0.413,0.606,31,0,0,0,live_dev_navdp_learned_20261202_01/*_schedule_navdp_learned; live_cal_navdp_align_20261204_01/*_schedule_navdp_learned,
