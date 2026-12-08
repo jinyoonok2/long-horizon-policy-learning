@@ -165,6 +165,14 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
 5. NavDP data from chains (sub-goals from A* on the setup map), fine-tune, DAgger.
 6. Supervisor (Qwen3.5-9B) data from stage labels and outcomes; train.
 7. Test that model code reads only model inputs; evaluate R and O1-O3.
+   Runtime and guard (December 8): `onboard/sensors.py` is the only path from simulator
+   observations to model input (whitelist; levels R / O1 / O2); `python -m onboard.guard`
+   checks model code for simulator access; `onboard/runtime.py` wires the skills
+   (navigate, approach, MolmoBot open/pick, recover) to the course runtime with a rule
+   supervisor; `onboard/rollout.py` runs it in chain scenes in MolmoBot's command modes.
+   CPU check (house 1185, O1, navigate only) passed. Open: approach standing distances
+   measured from chain hand-overs (`prepared/approach/geometry.json`), a pick success rule,
+   GPU run with MolmoBot.
 
 ---
 
