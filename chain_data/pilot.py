@@ -303,8 +303,8 @@ def main():
     c.add_argument("--spec", type=Path, required=True)
     for q in (p, c):
         q.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb|rtx_4000_ada|a4000|a16")  # not rtx_6000: lotus (Turing) has no cuRobo kernels
-        q.add_argument("--mem", default="128G")
-        q.add_argument("--time", default="06:00:00")
+        q.add_argument("--mem", default="48G")  # peak RSS 35 GB over 1,000+ houses (12/8)
+        q.add_argument("--time", default="02:00:00")  # longest house 60 min
         q.add_argument("--parallel", type=int, default=10)
         q.add_argument("--submit", action="store_true")
     r = sub.add_parser("run")
