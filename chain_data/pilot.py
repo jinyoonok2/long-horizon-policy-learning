@@ -178,15 +178,17 @@ def chain(args):
 
     Spec JSON: {"runs": [{"name", "houses", "samples_per_house", "seed", "set", "purpose"}, ...],
     "first_previous": run checked by the first run's guard, "first_dependency": job id or null,
-    "stop_at_total_successes", "count_datasets", "max_unfinished_house_fraction", "min_success_rate"}.
+    "stop_at_total_successes", "count_datasets", "max_unfinished_house_fraction", "min_success_rate",
+    "first_min_success_rate_by_template" (extra check of first_previous, e.g. a pilot's pass rule)}.
     """
     spec = json.loads(args.spec.read_text())
     previous, dependency, jobs = spec.get("first_previous"), spec.get("first_dependency"), []
-    for run in spec["runs"]:
+    for i, run in enumerate(spec["runs"]):
         guard = dict(previous=previous, stop_at_total_successes=spec.get("stop_at_total_successes"),
                      count_datasets=spec.get("count_datasets", []),
                      max_unfinished_house_fraction=spec.get("max_unfinished_house_fraction", 0.10),
-                     min_success_rate=spec.get("min_success_rate", 0.15))
+                     min_success_rate=spec.get("min_success_rate", 0.15),
+                     min_success_rate_by_template=spec.get("first_min_success_rate_by_template") if i == 0 else None)
         job = submit_run(run["name"], run["houses"], run["samples_per_house"], run["seed"], run.get("set"),
                          run["purpose"], args, submit=args.submit, guard=guard, dependency=dependency)
         jobs.append(dict(name=run["name"], job=job, after=dependency, houses=len(run["houses"])))

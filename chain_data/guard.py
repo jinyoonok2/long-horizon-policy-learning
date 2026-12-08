@@ -30,8 +30,13 @@ def run_health(store: Path, name: str) -> dict:
     summaries = [json.loads(p.read_text()) for p in dataset.glob("house_*/pilot_summary.json")]
     finished = sum(s.get("status") == "finished" for s in summaries)
     trials = [json.loads(p.read_text()) for p in dataset.glob("house_*/chain_records/house_*/trial_*.json")]
+    by_template = {}
+    for t in trials:
+        chains, wins = by_template.get(t.get("chain_template") or "navigate>open_door>navigate>pick", (0, 0))
+        by_template[t.get("chain_template") or "navigate>open_door>navigate>pick"] = (chains + 1,
+                                                                                       wins + bool(t["success"]))
     return dict(houses=len(plan["houses"]), finished=finished, chains=len(trials),
-                successes=sum(bool(t["success"]) for t in trials))
+                successes=sum(bool(t["success"]) for t in trials), by_template=by_template)
 
 
 def dataset_successes(dataset: Path) -> tuple[int, int]:
@@ -74,6 +79,10 @@ def check(plan: dict, store: Path) -> tuple[bool, str]:
         rate = health["successes"] / max(health["chains"], 1)
         if rate < guard.get("min_success_rate", 0.15):
             return stop(f"{previous}: success rate {rate:.2f} ({health['successes']}/{health['chains']})")
+        for template, minimum in (guard.get("min_success_rate_by_template") or {}).items():
+            chains, wins = health["by_template"].get(template, (0, 0))
+            if chains == 0 or wins / chains < minimum:
+                return stop(f"{previous}: {template} success {wins}/{chains} below {minimum}")
         write_salvage(store / "datasets" / previous)
     target = guard.get("stop_at_total_successes")
     if target:
