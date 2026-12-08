@@ -344,6 +344,7 @@ class ChainStage(str, Enum):
     PICK = "pick"
     DONE = "done"
     PASS_DOOR = "pass_door"  # added after the others so earlier stage ids stay the same
+    PARK_ERROR = "park_error"  # perturbed chains: driving to / holding at a wrong parking pose (not to imitate)
 
 
 STAGE_IDS = {stage.value: i for i, stage in enumerate(ChainStage)}
@@ -1331,6 +1332,9 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self._navigation_grid_ready = False
         self._door_pass: dict[str, Any] = {}
         self.door_grasp: dict[str, Any] = {}
+        self.park_errors: list[dict[str, Any]] = []
+        self._park: dict[str, Any] | None = None
+        self._park_stage = self._choose_park_error_stage()
         self._install_nav_turn_guard()
         self._apply_door_tcp_offset()
 
@@ -1415,7 +1419,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     door_result=self.door_result, door_world=self.door_world, pick_result=self.pick_result,
                     approach_error=self.approach_error, waypoint_timeouts=self.waypoint_timeouts,
                     timeout_record_error=self.timeout_record_error, failure_state=self.failure_state,
-                    door_grasp=self.door_grasp)
+                    door_grasp=self.door_grasp, park_errors=self.park_errors)
 
     def get_info(self) -> dict:
         info = super().get_info()
@@ -1786,6 +1790,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         quat = np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
         self.nav_policy.goal_override = (np.array([goal[0], goal[1], z]), quat)
         self._enter(ChainStage.NAVIGATE_OBJECT)
+        if self._park_stage == "object" and not any(p["stage"] == "object" for p in self.park_errors):
+            self._start_park_error("object", np.asarray(approach[:3], dtype=float), z)
 
     def _grid_connected(self, goal: np.ndarray, z: float) -> bool:
         """Robot cell (or the nearest free cell, as A* snaps to it) and goal cell in one free region."""
@@ -1839,6 +1845,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         return float(np.linalg.norm(approach[:2] - xy)), abs(self._normalize_angle(approach[2] - yaw))
 
     def _object_navigation_action(self):
+        if self.stage == ChainStage.PARK_ERROR:
+            return self._park_error_action()
         nav_action = self.nav_policy.get_action(None)
         if not nav_action.get("done", False):
             self._stage_counter += 1
@@ -2087,6 +2095,87 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         other = [row[3] > 0 for row in hold]
         return min(rises) >= threshold and not any(other) and 2 * sum(robot) >= len(robot)
 
+    # ---- perturbed chains: parking error, then the expert's recovery ------------------------------
+    def _choose_park_error_stage(self) -> str | None:
+        """policy.park_error_stages: one applicable stage per chain, chosen from the task (deterministic)."""
+        import zlib
+        stages = [s for s in self.config.policy_config.park_error_stages
+                  if s == "object" or (s == "door" and self.task.uses_door)]
+        if not stages:
+            return None
+        self._park_rng = np.random.default_rng(zlib.crc32(repr(self._park_key()).encode()))
+        return stages[int(self._park_rng.integers(len(stages)))]
+
+    def _park_key(self):
+        task_config = self.config.task_config
+        return (str(self.task.env.current_model_path), task_config.door_body_name, task_config.pickup_obj_name,
+                tuple(np.round(np.asarray(task_config.pick_approach_pose, dtype=float), 3)))
+
+    def _start_park_error(self, stage: str, reference: np.ndarray, z: float) -> bool:
+        """Drive to a wrong pose near `reference` (x, y, yaw) first. False (recorded) if none is free and reachable."""
+        cfg = self.config.policy_config
+        rng = self._park_rng
+        forward = float(rng.uniform(*cfg.park_error_forward_m))
+        lateral = float(rng.uniform(*cfg.park_error_lateral_m))
+        yaw = float(rng.uniform(*cfg.park_error_yaw_rad))
+        signs = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+        first = int(rng.integers(4))
+        c, s = np.cos(reference[2]), np.sin(reference[2])
+        record = dict(stage=stage, reference=[round(float(v), 3) for v in reference],
+                      start_step=int(self.task.num_steps_taken()))
+        if stage == "object":
+            self._prepare_navigation_grid()
+        for scale in (1.0, 0.85, 0.7):
+            for side, turn in signs[first:] + signs[:first]:
+                f, l, w = forward * scale, side * lateral * scale, turn * yaw
+                goal = reference + np.array([c * f - s * l, s * f + c * l, w])
+                if not self._grid_free(goal[:2], z) or not self._grid_connected(goal[:2], z):
+                    continue
+                quat = np.array([np.cos(goal[2] / 2), 0.0, 0.0, np.sin(goal[2] / 2)])
+                self.nav_policy.reset()
+                self.nav_policy.goal_override = (np.array([goal[0], goal[1], z]), quat)
+                record.update(offset=[round(f, 3), round(l, 3), round(w, 3)],
+                              goal=[round(float(v), 3) for v in goal], hold=0)
+                self._park = dict(record=record, phase="drive", steps=0, hold=0, goal=goal)
+                self.park_errors.append(record)
+                self._enter(ChainStage.PARK_ERROR)
+                return True
+        record["skipped"] = "no free reachable wrong pose"
+        self.park_errors.append(record)
+        return False
+
+    def _park_error_action(self):
+        cfg = self.config.policy_config
+        park = self._park
+        if park["phase"] == "drive":
+            nav_action = self.nav_policy.get_action(None)
+            park["steps"] += 1
+            if not nav_action.get("done", False) and park["steps"] < cfg.park_error_max_steps:
+                return nav_action
+            xy, yaw = self._base_xy_yaw()
+            park["record"].update(reached_step=int(self.task.num_steps_taken()),
+                                  navigation_success=bool(nav_action.get("navigation_success", False)),
+                                  end_error_to_goal_m=round(float(np.linalg.norm(park["goal"][:2] - xy)), 3),
+                                  end_offset_from_reference_m=round(float(np.linalg.norm(
+                                      np.asarray(park["record"]["reference"][:2]) - xy)), 3))
+            park["phase"] = "hold"
+        if park["hold"] < cfg.park_error_hold_steps:
+            park["hold"] += 1
+            park["record"]["hold"] = park["hold"]
+            return self.robot_view.get_noop_ctrl_dict()
+        # Recovery: the expert re-plans from the wrong pose to the real one.
+        park["record"]["end_step"] = int(self.task.num_steps_taken())
+        stage = park["record"]["stage"]
+        self._park = None
+        self.nav_policy.goal_override = None
+        self.nav_policy.reset()
+        if stage == "door":
+            self.current_phase = NavThenDoorOpeningPhase.NAVIGATE
+            self._enter(ChainStage.NAVIGATE_DOOR)
+            return self.robot_view.get_noop_ctrl_dict()
+        self._start_object_navigation()
+        return self._object_navigation_action()
+
     def _start_nav_pick(self):
         """navigate>pick (task.NAV_PICK_TEMPLATE): no door stage; the arms start at ARM_HOME (RB-Y1 init
         pose, where the door template's retract leaves them), so the chain goes straight to the object."""
@@ -2130,6 +2219,17 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             return self._start_pick_only()
         if self.stage == ChainStage.NAVIGATE_DOOR and not self.task.uses_door:
             return self._start_nav_pick()
+        if self.stage == ChainStage.PARK_ERROR:
+            return self._park_error_action()
+        if (self.stage == ChainStage.NAVIGATE_DOOR and self._park_stage == "door" and not self.park_errors
+                and self.current_phase == NavThenDoorOpeningPhase.NAVIGATE):
+            target = self.nav_policy.target_pos_quat  # LRL's sampled door parking pose (pos, wxyz quat)
+            if target is not None:
+                pos, quat = np.asarray(target[0], dtype=float), np.asarray(target[1], dtype=float)
+                yaw = 2.0 * float(np.arctan2(quat[3], quat[0]))
+                if self._start_park_error("door", np.array([pos[0], pos[1], yaw]),
+                                          float(self.robot_view.base.pose[2, 3])):
+                    return self._park_error_action()
         if self.stage in (ChainStage.NAVIGATE_DOOR, ChainStage.FINAL_ALIGN, ChainStage.DOOR_OPENING):
             door_steps = self.stage_steps.get(ChainStage.DOOR_OPENING.value, 0)
             if door_steps > self.config.policy_config.door_max_steps:

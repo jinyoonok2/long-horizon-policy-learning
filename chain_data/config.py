@@ -303,6 +303,18 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     door_tcp_offset_default: float = 0.03
     door_leaf_clearance_m: float = 0.25  # below the 0.35 m safety radius: partly open doors stay passable
     door_leaf_extra_m: float = 0.08  # handle to far edge of the leaf
+    # Perturbed chains with expert recovery (decision 6, PROJECT_PLAN): a parking error before a handover.
+    # The expert first drives to a wrong pose near the real one ("park_error" stage; not to be imitated),
+    # holds there, then re-plans and approaches as usual (the recovery). Offsets are relative to the real
+    # parking pose: forward (negative = behind it), lateral (random side), yaw (random sign); the course's
+    # parking error (-0.45 m, 0.35 m, 0.6 rad) lies inside the ranges. One stage per chain, chosen per task
+    # from the applicable ones ("door" only in door chains). Empty = no perturbation.
+    park_error_stages: tuple[str, ...] = ()
+    park_error_forward_m: tuple[float, float] = (-0.6, -0.3)
+    park_error_lateral_m: tuple[float, float] = (0.15, 0.45)
+    park_error_yaw_rad: tuple[float, float] = (0.3, 0.7)
+    park_error_hold_steps: int = 10
+    park_error_max_steps: int = 400
 
     def model_post_init(self, __context) -> None:
         if self.policy_cls is None:
