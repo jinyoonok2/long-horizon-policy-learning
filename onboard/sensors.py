@@ -6,7 +6,8 @@ drops the rest by whitelist:
 - class A: the instruction (`instruction`)
 - class B: RGB of the MolmoBot cameras and the head depth camera, head depth in metres (0 = no return),
   joint positions and velocities (no base joints: in MolmoSpaces they are the exact world pose), the step count,
-  camera calibration relative to the robot base (`calibration[cam]`: `K` and `base_from_camera_gl`)
+  camera calibration relative to the robot base (`calibration[cam]`: `K` for the real image size and
+  `base_from_camera_cv`, OpenCV axes)
 - class D: the robot's pose in the setup map (`pose_estimate`, x y yaw); it also fills `qpos["base"]`, which
   MolmoBot reads as state
 
@@ -71,6 +72,16 @@ def planar_matrix(pose) -> np.ndarray:
     x, y, yaw = pose
     c, s = math.cos(yaw), math.sin(yaw)
     return np.array([[c, -s, 0, x], [s, c, 0, y], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=float)
+
+
+def intrinsics(sensor_K, image_hw) -> np.ndarray:
+    """MolmoSpaces' CameraParameterSensor builds K for its default 480 x 480 resolution, not the rendered image.
+    Its cy / fy is still tan(fovy / 2), so K is rebuilt for the real image (square pixels, centred)."""
+    K = np.asarray(sensor_K, dtype=float)
+    tan_half = K[1, 2] / K[1, 1]
+    h, w = image_hw
+    f = (h / 2.0) / tan_half
+    return np.array([[f, 0.0, w / 2.0], [0.0, f, h / 2.0], [0.0, 0.0, 1.0]])
 
 
 def wrap(angle):
@@ -140,9 +151,10 @@ class Sensors:
             if param is None:
                 continue
             # Relative to the robot base, so it carries the head/arm kinematics but not the robot's world pose.
+            # MolmoSpaces' "cam2world_gl" is the camera pose in the OpenCV convention (x right, y down, z forward).
             base_from_camera = np.linalg.solve(world_from_base, np.asarray(param["cam2world_gl"], dtype=float))
-            calibration[name] = dict(K=np.asarray(param["intrinsic_cv"], dtype=float).copy(),
-                                     base_from_camera_gl=base_from_camera)
+            calibration[name] = dict(K=intrinsics(param["intrinsic_cv"], np.asarray(raw[name]).shape[:2]),
+                                     base_from_camera_cv=base_from_camera)
         obs["calibration"] = calibration
         obs["diagnostic"] = self._diagnostic(raw)
         self.dropped.update(k for k in raw if k not in KEYS and k not in RGB and not k.startswith("sensor_param_"))
@@ -163,12 +175,12 @@ def check() -> None:
     rng = np.random.default_rng(0)
     yaw = 0.7
     pose7 = [2.0, -1.0, 0.0, math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
-    cam_in_base = planar_matrix((0.1, 0.0, 0.2)) @ np.diag([1, -1, -1, 1.0])
+    cam_in_base = planar_matrix((0.1, 0.0, 0.2)) @ np.diag([1, -1, -1, 1.0])  # any rigid pose
     raw = {k: np.zeros(3) for k in PRIVILEGED}
     raw.update(robot_base_pose=np.array(pose7), head_camera=np.zeros((4, 4, 3), np.uint8),
                head_depth_camera_depth=np.array([[0.01, 1.0], [11.0, np.nan]], np.float32),
                qpos={"base": np.array([2.0, -1.0, yaw]), **{g: rng.random(3) for g in JOINTS}},
-               sensor_param_head_camera=dict(intrinsic_cv=np.eye(3),
+               sensor_param_head_camera=dict(intrinsic_cv=[[100.0, 0, 240], [0, 100.0, 240], [0, 0, 1]],
                                              cam2world_gl=planar_matrix(xyyaw(pose7)) @ cam_in_base))
     sensors = Sensors("Pick up the mug in the kitchen", level="R", localization="base", seed=1)
     obs = sensors.reset([raw])
@@ -183,7 +195,9 @@ def check() -> None:
             raise AssertionError(key)
     assert np.allclose(obs["qpos"]["base"], obs["pose_estimate"]) and not np.allclose(obs["pose_estimate"],
                                                                                        xyyaw(pose7))
-    assert np.allclose(obs["calibration"]["head_camera"]["base_from_camera_gl"], cam_in_base)
+    assert np.allclose(obs["calibration"]["head_camera"]["base_from_camera_cv"], cam_in_base)
+    f = (4 / 2) / (240 / 100)  # 4 x 4 image; the sensor's K was built for 480 x 480 (cy / fy = tan(fovy / 2))
+    assert np.allclose(obs["calibration"]["head_camera"]["K"], [[f, 0, 2], [0, f, 2], [0, 0, 1]])
     assert obs["head_depth_camera_depth"].tolist() == [[0.0, 1.0], [0.0, 0.0]]
     error = xyyaw(pose7)[2] - obs["pose_estimate"][2]
     command = sensors.base_command([0.05, 0.0, 0.0], raw)

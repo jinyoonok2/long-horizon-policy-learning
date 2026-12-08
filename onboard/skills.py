@@ -307,7 +307,7 @@ class Approach:
             self.state["at_pose"] = True
             return hold()
         self.state["at_pose"] = False
-        far = np.linalg.norm(goal[:2] - pose[:2]) > 0.3
+        far = np.linalg.norm(goal[:2] - pose[:2]) > 1.0  # short moves: holonomic, no turning around
         step = planar_step(pose, goal[:2], goal[2], face_motion=far, speed=MAX_STEP_M if far else 0.03)
         toward = pc.to_base(np.asarray([pose[:2] + step[:2]]), pose)[0]
         if np.hypot(*step[:2]) > 1e-3 and toward[0] > 0 and pc.obstacle_ahead(

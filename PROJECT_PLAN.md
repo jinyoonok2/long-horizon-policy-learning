@@ -174,7 +174,9 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
    open" first (874 pull vs 791 push training door chains), "Push the door open" after a
    failed opening; "Pick up the {object}". Standing poses: measured at the chain hand-overs
    (`onboard/approach_geometry.py` -> `prepared/approach/geometry.json`; scenes load with
-   doors open, so doors are closed before measuring). Setup maps store each doorway's centre
+   doors open, so doors are closed before measuring; 471 successful chains: door 1.08 m from
+   the handle facing it, 0.10 rad off the door normal for pull and 0.51 rad for push, spread
+   about 1 cm; pick 0.66 m from the object, facing error 0.13 rad). Setup maps store each doorway's centre
    and normal from the closed frame geometry. Open: a pick success rule (the rule
    supervisor claims completion when the pick budget ends), the learned pointer (level R).
 
