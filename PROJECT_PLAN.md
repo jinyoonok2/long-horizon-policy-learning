@@ -138,14 +138,33 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
    (`chain_data/salvage.py`; 95 from wave 1). Same-task door retries are not used:
    0 of 19 door-stage failures recovered on a rerun.
 
+9. **Navigation and approach design (December 8):** the setup map stands in for the
+   robot's own mapping run (say so in the paper; a robot-built map is a later check).
+   A* on the setup map gives the room-to-room path from the noisy pose; NavDP drives
+   to sub-goals about 1.5 m apart from RGB-D and handles what the map lacks. Final
+   approach: the pointing model's image point plus head depth gives the target in 3D
+   (re-measured every few steps); the robot stands where MolmoBot's data places it
+   (door: facing the handle at the data-generation distance; pick: within 0.7 m,
+   facing the object), checked for free space with depth. The course's ResNet-18
+   locator, retrained on chain data, is the fallback. Pointing: a separate Molmo2
+   pointing model fine-tuned on projected simulator points. Push/pull: predicted by
+   the supervisor, with a retry in the other direction if the door does not move.
+10. **Head depth recording (December 8):** MolmoSpaces writes every depth video in the
+   wrist D405 encoding (0.05-0.55 m, lossy), so head depth kept only ~9 % of pixels.
+   From commit 7cd8480 on, head depth is a lossless 16-bit millimetre .mkv (0.05-10 m).
+   Waves 2-8 were cancelled before they started and resubmitted with the fix
+   (`recordings/chain_spec_20261208b.json`); chains recorded earlier get their head
+   depth re-rendered from the recorded camera poses when needed.
+
 ## Next steps
 
-1. Look up the noise levels (decision 3); download Qwen3.5-9B again (decision 5).
-2. Smoke-test the existing single-skill generators (door, pick, navigation) on a GPU:
-   runtime, success rate, output format.
-3. Build the chain task, sampler and expert; run the 20-house pilot (decision 6).
-4. Onboard state estimation and a test that model code reads only model inputs.
-5. Generate phase 1, train components, evaluate R and O1-O3.
+1. Head depth fix: GPU smoke, then resubmit waves 2-8 (decision 10).
+2. Setup maps for all chain houses (`onboard/setup_map.py`, CPU Slurm array).
+3. Pointing: export image points from the chain h5 files, fine-tune Molmo2.
+4. Approach: pointing + depth -> standing pose (decision 9).
+5. NavDP data from chains (sub-goals from A* on the setup map), fine-tune, DAgger.
+6. Supervisor (Qwen3.5-9B) data from stage labels and outcomes; train.
+7. Test that model code reads only model inputs; evaluate R and O1-O3.
 
 ---
 

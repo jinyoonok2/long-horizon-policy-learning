@@ -66,12 +66,12 @@ coordinates, handle locations).
 
 | Realistic information | Implementation |
 | --- | --- |
-| Setup map | Static structure only (walls, fixed furniture, doorways), movable objects removed, door state unknown, degraded with noise and missing cells to SLAM-map level; room names only. A map from the robot's own exploration run is a later extension |
-| Localization | Simulator pose plus drift and noise; base level from published indoor SLAM accuracy; levels none / base / 2x base |
+| Setup map | Static structure only (walls, fixed furniture, doorways), movable objects removed, door state unknown, degraded with noise and missing cells to SLAM-map level; room names only. A map from the robot's own exploration run is a later extension. Built by `onboard/setup_map.py` (December 8): top-down render without `is_static: false` objects and door leaves, 5 cm cells, room polygons as user room names, doorway centres; degradation per level: obstacle boundaries shifted by 1 cell in smooth patches, 2 % of boundary cells missed, 0.2 % spurious cells near obstacles (our assumption: one cell = usual SLAM grid). Stored in `prepared/setup_maps/<split>/house_<n>.npz` |
+| Localization | Simulator pose plus a slowly varying error (`onboard/localization.py`): base 10.5 cm per axis and 1.52° yaw, the AMCL pose-tracking error with a 2D LiDAR in IR-MCL (Kuang et al., RA-L 2023, Table II); first-order Gauss-Markov, correlation time 2 s (assumption); levels none / base / 2x base |
 | Odometry | Integrated base velocity with noise (same levels); base joint values are never read directly (they equal the global pose) |
 | Instructions | Templates that use only class A descriptors; room and furniture may be named. A no-location setting is reported separately |
 | Depth | Simulator depth, with noise at the same levels |
-| Head depth camera | MolmoBot's camera set has no head depth (head GoPro is RGB only, 139°). An extra D455-like camera (58° vertical field of view, RGB-D) is rendered from the head mount and recorded every step. MolmoBot's own inputs are unchanged; a camera has no physical body, so scenes and physics are unchanged (decided December 5, 2026) |
+| Head depth camera | MolmoBot's camera set has no head depth (head GoPro is RGB only, 139°). An extra D455-like camera (58° vertical field of view, RGB-D) is rendered from the head mount and recorded every step. MolmoBot's own inputs are unchanged; a camera has no physical body, so scenes and physics are unchanged (decided December 5, 2026). Recording format (December 8): `episode_<n>_head_depth_camera_depth<suffix>.mkv`, uint16 millimetres, 0 = invalid (outside 0.05-10 m), FFV1 lossless (`chain_data/head_depth.py`, `read()`); the h5 reference still names the .mp4. Chains recorded before December 8 (wave 1, pilot, back-fills) have a head depth .mp4 in MolmoSpaces' wrist encoding that keeps only depth below 0.55 m: re-render their head depth from the recorded camera poses when needed |
 
 ### Diagnostic levels
 
@@ -86,7 +86,8 @@ separately and never mixed into training inputs of the R models.
    self-built exploration maps later.
 2. Room names only in the map; furniture names in the map only as a diagnostic.
 3. Noise: base levels from published indoor SLAM, odometry and depth-sensor
-   accuracy (values to be recorded here); results at none / base / 2x base.
+   accuracy; results at none / base / 2x base. Localization and map values are in
+   the table above (December 8); depth-sensor noise is still to be set.
 4. Instructions may name the room and the furniture; no-location instructions are a
    separate, harder setting.
 
