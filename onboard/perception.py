@@ -93,7 +93,7 @@ def passage_free(obs, point_map, pose, half_width_m: float = 0.3, min_points: in
     None if the doorway is outside the depth camera's view (no evidence either way)."""
     target = to_base(np.asarray(point_map, dtype=float)[None, :2], pose)[0]
     distance = float(np.hypot(*target))
-    xy, inside = project(obs, np.array([[target[0], target[1], 1.0]]), camera=DEPTH_CAMERA)
+    xy, inside = project(obs, np.array([[target[0], target[1], 0.5]]), camera=DEPTH_CAMERA)
     if not inside[0]:
         return None
     return not obstacle_ahead(obs, distance_m=distance + 0.3, half_width_m=half_width_m, direction=target,

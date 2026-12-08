@@ -169,10 +169,14 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
    observations to model input (whitelist; levels R / O1 / O2); `python -m onboard.guard`
    checks model code for simulator access; `onboard/runtime.py` wires the skills
    (navigate, approach, MolmoBot open/pick, recover) to the course runtime with a rule
-   supervisor; `onboard/rollout.py` runs it in chain scenes in MolmoBot's command modes.
-   CPU check (house 1185, O1, navigate only) passed. Open: approach standing distances
-   measured from chain hand-overs (`prepared/approach/geometry.json`), a pick success rule,
-   GPU run with MolmoBot.
+   supervisor; `onboard/rollout.py` runs it in chain scenes in MolmoBot's command modes
+   (`cpu` check, `plan`/`run` GPU array). MolmoBot gets its own prompts: "Pull the door
+   open" first (874 pull vs 791 push training door chains), "Push the door open" after a
+   failed opening; "Pick up the {object}". Standing poses: measured at the chain hand-overs
+   (`onboard/approach_geometry.py` -> `prepared/approach/geometry.json`; scenes load with
+   doors open, so doors are closed before measuring). Setup maps store each doorway's centre
+   and normal from the closed frame geometry. Open: a pick success rule (the rule
+   supervisor claims completion when the pick budget ends), the learned pointer (level R).
 
 ---
 

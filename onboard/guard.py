@@ -9,7 +9,8 @@ Two checks:
 
 Boundary files read the simulator on purpose and are exempt: `onboard/sensors.py`, `localization.py`,
 `setup_map.py` (stands in for the robot's mapping run), `rollout.py` (environment side: stepping, scoring),
-`diagnostics.py` (comparisons with recorded truth), `guard.py`, and `pointing/export.py` (training labels).
+`diagnostics.py` (comparisons with recorded truth), `approach_geometry.py` and `pointing/export.py` (training
+labels), and `guard.py`.
 
     python -m onboard.guard          # exit 1 and list violations if any
 """
@@ -22,7 +23,7 @@ from onboard.sensors import PRIVILEGED
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_PACKAGES = ("onboard", "pointing")
 EXEMPT = {"onboard/sensors.py", "onboard/localization.py", "onboard/setup_map.py", "onboard/rollout.py",
-          "onboard/guard.py", "onboard/diagnostics.py", "pointing/export.py"}
+          "onboard/guard.py", "onboard/diagnostics.py", "onboard/approach_geometry.py", "pointing/export.py"}
 ATTRIBUTES = {"robot_view", "mj_data", "mj_datas", "mj_model", "current_robot", "current_model", "current_data",
               "judge_success", "get_obs_scene", "object_lifted", "door_open_now", "_env", "env", "task_info",
               "env_states", "body_rootid", "geom_bodyid", "xpos", "xquat"}

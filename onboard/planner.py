@@ -71,12 +71,27 @@ class SetupMapPlanner:
         index = int(self.setup["room_grid"][r, c])
         return self.setup["room_names"][index - 1] if index else None
 
+    def leafed_doorways(self) -> list[dict]:
+        """Doorways that may hold a door leaf (their state is unknown in the setup map)."""
+        return [d for d in self.setup.get("doorways", []) if d.get("has_leaf")]
+
+    @staticmethod
+    def doorway_centre(door: dict) -> np.ndarray:
+        return np.asarray(door.get("centre") or door["xy"], dtype=float)
+
     def room_goal(self, room_name: str):
-        """A free point well inside the named room (largest clearance), or None."""
+        """A free point well inside the named room (largest clearance, at least 1 m from every doorway), or None."""
         index = self.setup["room_names"].index(room_name) + 1
         mask = (self.setup["room_grid"] == index) & self.free
         if not mask.any():
             return None
+        rows, cols = np.indices(mask.shape)
+        world = sm.cell_to_world(self.setup, np.c_[rows.ravel(), cols.ravel()].astype(float)).reshape(*mask.shape, 2)
+        away = mask.copy()
+        for door in self.setup.get("doorways", []):
+            away &= np.linalg.norm(world - self.doorway_centre(door), axis=-1) >= 1.0
+        if away.any():
+            mask = away
         cell = np.unravel_index(np.argmax(np.where(mask, self.dt, -1)), mask.shape)
         return sm.cell_to_world(self.setup, np.asarray(cell, float))[0]
 

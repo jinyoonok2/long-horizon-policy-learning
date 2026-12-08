@@ -9,6 +9,10 @@ room, the doorway found closed) and builds the skill factories. Everything here 
 Instruction templates (chain_data.task): "Open the door to the {room} and pick up the {object}" and
 "Pick up the {object} in the {room}". Room words are matched to the setup map's room names ("bedroom",
 "bedroom 2"); with several matches the nearest by A* path is tried first.
+
+Push or pull is unknown to the robot. MolmoBot's door prompt names it ("Pull the door open" / "Push the door
+open"), so the robot tries pull first (52 % of the training door chains: 874 pull, 791 push) and, after a failed
+opening and a recovery, the other one. The approach uses the standing rule measured for that direction.
 """
 import re
 
@@ -70,6 +74,7 @@ class OnboardSystem:
         self.body = Body(first_obs)
         self.pointer, self.stand_rules, self.seed = pointer, stand_rules, seed
         self.shared = dict(molmobot=molmobot)
+        self.door_tries, self.door_attempts = ("pull", "push"), 0
         self.current = None
         self.latest = first_obs
         self.rooms = self._rooms(first_obs["pose_estimate"])
@@ -101,28 +106,53 @@ class OnboardSystem:
             return self.current
         return factory
 
+    def door_direction(self) -> str:
+        """push/pull guess for the next opening attempt."""
+        return self.door_tries[self.door_attempts % 2]
+
+    def door_prompt(self) -> str:
+        direction = self.door_direction()
+        self.door_attempts += 1
+        return f"{direction.capitalize()} the door open"
+
+    def door_rule(self):
+        return self.stand_rules["door_" + self.door_direction()]
+
+    def doorway_normal(self, target_xy, within_m: float = 1.5):
+        """Normal of the leafed doorway nearest to a target (the handle), from the setup map; None if none near."""
+        doors = self.planner.leafed_doorways()
+        if not doors:
+            return None
+        door = min(doors, key=lambda d: np.linalg.norm(self.planner.doorway_centre(d) - target_xy[:2]))
+        if np.linalg.norm(self.planner.doorway_centre(door) - target_xy[:2]) > within_m or not door.get("normal"):
+            return None
+        return np.asarray(door["normal"], dtype=float)
+
     def factories(self) -> dict:
         query = "the " + self.parsed["object"]
+        if self.stand_rules is None:
+            raise RuntimeError("Standing rules missing: run python -m onboard.approach_geometry measure")
         return {
             NAVIGATE: self._track(lambda: Navigate(self.planner, self.body, self.nav_goal)),
-            APPROACH_DOOR: self._track(lambda: Approach(self.pointer, DOOR_QUERY, self.stand_rules["door"],
-                                                        self.body)),
-            OPEN: self._track(lambda: MolmoBotSkill(self.shared, "door", self.instruction, pointer=self.pointer,
+            APPROACH_DOOR: self._track(lambda: Approach(self.pointer, DOOR_QUERY, self.door_rule, self.body,
+                                                        normal_fn=self.doorway_normal)),
+            OPEN: self._track(lambda: MolmoBotSkill(self.shared, "door", self.door_prompt, pointer=self.pointer,
                                                     query=DOOR_QUERY, seed=self.seed)),
             RECOVER: self._track(lambda: Recover(self.body)),
-            APPROACH_OBJECT: self._track(lambda: Approach(self.pointer, query, self.stand_rules["pick"],
+            APPROACH_OBJECT: self._track(lambda: Approach(self.pointer, query, lambda: self.stand_rules["pick"],
                                                           self.body)),
-            PICK: self._track(lambda: MolmoBotSkill(self.shared, "pick", self.instruction, seed=self.seed)),
+            PICK: self._track(lambda: MolmoBotSkill(self.shared, "pick", lambda: "Pick up the " + self.parsed["object"],
+                                                    seed=self.seed)),
         }
 
     def door_passable(self) -> bool | None:
         """Own judgement after opening: is the corridor through the nearest leafed doorway free in head depth?"""
         pose = self.latest["pose_estimate"]
-        doors = [d for d in self.planner.setup.get("doorways", []) if d.get("has_leaf")]
+        doors = self.planner.leafed_doorways()
         if not doors:
             return None
-        door = min(doors, key=lambda d: np.linalg.norm(np.asarray(d["xy"]) - pose[:2]))
-        return pc.passage_free(self.latest, door["xy"], pose)
+        door = min(doors, key=lambda d: np.linalg.norm(self.planner.doorway_centre(d) - pose[:2]))
+        return pc.passage_free(self.latest, self.planner.doorway_centre(door), pose)
 
 
 class RuleSupervisor:

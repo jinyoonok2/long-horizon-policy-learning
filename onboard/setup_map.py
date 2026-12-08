@@ -152,19 +152,53 @@ def build(house: int, split: str = "train") -> dict:
 
     model = mujoco.MjModel.from_xml_path(str(model_path))
     data = mujoco.MjData(model)
+    doorway_bodies = {}
+    for key, value in metadata.get("objects", {}).items():
+        if value.get("category") == "Doorway" and key.startswith("doorway"):
+            ids = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, b) for b in value.get("name_map", {}).get("bodies", {})]
+            doorway_bodies[key] = [i for i in ids if i >= 0]
+    # Scenes load with door leaves open; the frame geometry is read with every doorway joint at 0 (closed).
+    for j in range(model.njnt):
+        if any(model.jnt_bodyid[j] in ids for ids in doorway_bodies.values()):
+            data.qpos[model.jnt_qposadr[j]] = 0.0
     mujoco.mj_forward(model, data)
     doorways = []
     for key, value in metadata.get("objects", {}).items():
-        if value.get("category") != "Doorway" or not key.startswith("doorway"):
+        if key not in doorway_bodies:
             continue
         body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, key)
         pair = [r for r in (rooms.door_rooms.get(key) or (None, None))]
+        centre, normal = doorway_frame(model, data, doorway_bodies[key])
         doorways.append(dict(xy=data.xpos[body][:2].round(3).tolist() if body >= 0 else None,
+                             centre=None if centre is None else centre.round(3).tolist(),
+                             normal=None if normal is None else normal.tolist(),
                              rooms=[labels.get(r) for r in pair], room_ids=pair,
                              has_leaf=not str(value.get("asset_id", "")).startswith("Doorframe")))
     return dict(house=house, split=split, cell_m=CELL_M, occupied=pooled, room_grid=room_grid,
                 room_names=[labels[r] for r in order], room_ids=order, map_to_world=map_to_world2,
                 doorways=doorways, removed_movable_bodies=len(movable))
+
+
+def doorway_frame(model, data, body_ids):
+    """Centre (x, y) and unit normal of a doorway from the world bounding box of its frame and closed leaves: the
+    box is wide along the wall and thin across it (ProcTHOR walls are axis-aligned)."""
+    corners = []
+    for g in range(model.ngeom):
+        if model.geom_bodyid[g] not in body_ids:
+            continue
+        centre, half = model.geom_aabb[g, :3], model.geom_aabb[g, 3:]
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                for sz in (-1, 1):
+                    local = centre + half * np.array([sx, sy, sz])
+                    corners.append(data.geom_xpos[g] + data.geom_xmat[g].reshape(3, 3) @ local)
+    if not corners:
+        return None, None
+    corners = np.asarray(corners)
+    low, high = corners[:, :2].min(0), corners[:, :2].max(0)
+    size = high - low
+    normal = np.array([1.0, 0.0]) if size[0] < size[1] else np.array([0.0, 1.0])
+    return (low + high) / 2, normal
 
 
 def save(setup: dict, path: Path | None = None) -> Path:

@@ -8,13 +8,13 @@ Inputs are `onboard.sensors.Observation` only. Base actions are planar moves in 
 (`{"base": [dx, dy, dyaw]}`); the rollout turns them into body motion (`Sensors.base_command`). Arm actions are
 joint deltas and grippers absolute, as MolmoBot's command modes.
 
-- Navigate: arms home, A* on the setup map from the pose estimate, sub-goal follower that stops for obstacles in
-  head depth and checks doorways with a leaf before driving through (door state is unknown in the map).
-  NavDP replaces the follower once trained.
-- Approach: find the target with a pointer, place it in 3D with head depth, drive to the standing pose of
-  MolmoBot's data (StandRule), re-measuring while the target is in view.
-- MolmoBotSkill: pretrained MolmoBot (door+open with our handle point projected into the head camera, or pick
-  without points), sharing one loaded model.
+- Navigate: release, arms home, A* on the setup map from the pose estimate, sub-goal follower that stops for
+  obstacles in head depth. A doorway with a leaf (state unknown in the map) is crossed straight along its normal:
+  stop 0.8 m before it, look whether it is passable, then drive through. NavDP replaces the follower once trained.
+- Approach: find the target with a pointer, place it in 3D with head depth, drive to the standing pose measured
+  at the chain hand-overs (`prepared/approach/geometry.json`), re-measuring while the target is in view.
+- MolmoBotSkill: pretrained MolmoBot with its own prompts ("Pull the door open" / "Push the door open" with our
+  handle point projected into the head camera; "Pick up the {object}" without points), sharing one loaded model.
 - Recover: open grippers, back off, arms home.
 """
 import copy
@@ -52,6 +52,14 @@ def planar_step(pose, target_xy, target_yaw=None, *, face_motion=True, speed=MAX
     return np.array([move[0], move[1], turn])
 
 
+def hold():
+    return {"base": np.zeros(3)}
+
+
+def open_grippers():
+    return {g: np.array([GRIPPER_OPEN]) for g in GRIPPERS}
+
+
 class Body:
     """What the robot knows about itself: the arm configuration at episode start is 'home' (arms tucked, as in
     every chain start)."""
@@ -60,36 +68,49 @@ class Body:
         self.home = {g: np.asarray(first_obs["qpos"][g], dtype=float).copy() for g in ARMS}
 
     def toward_home(self, obs, tolerance: float = 0.03):
-        action, done = {}, True
+        action, done = open_grippers(), True
         for g in ARMS:
             error = self.home[g] - np.asarray(obs["qpos"][g], dtype=float)
             if np.abs(error).max() > tolerance:
                 done = False
             action[g] = np.clip(error, -ARM_STEP_RAD, ARM_STEP_RAD)
-        for g in GRIPPERS:
-            action[g] = np.array([GRIPPER_OPEN])
         return action, done
 
 
-def hold():
-    return {"base": np.zeros(3)}
+class Homing:
+    """Release first (grippers open, arms still, base still), then arms home: a held handle or object is let go
+    before the arms move."""
+
+    def __init__(self, body, release_steps: int = 10):
+        self.body, self.release_steps, self.steps, self.done = body, release_steps, 0, False
+
+    def action(self, obs):
+        if self.done:
+            return None
+        self.steps += 1
+        if self.steps <= self.release_steps:
+            return dict(open_grippers(), base=np.zeros(3))
+        action, done = self.body.toward_home(obs)
+        if done:
+            self.done = True
+            return None
+        return dict(action, base=np.zeros(3))
 
 
 class Navigate:
     """Drive to the current goal (a map point from the runtime's memory) along A* sub-goals.
 
-    status: arrived, door_closed (index of the doorway found closed, else None), blocked_steps, no_path."""
+    status: arrived, door_closed (index into the planner's leafed doorways, else None), blocked_steps, no_path."""
 
-    DOORWAY_NEAR_M, CHECK_BEFORE_M, ARRIVE_M = 0.4, 1.0, 0.25
+    CROSS_NEAR_M, PRE_M, POST_M, ARRIVE_M = 0.45, 0.8, 0.9, 0.25
 
     def __init__(self, planner, body, goal_fn, *, obstacle_m: float = 0.45, spacing_m: float = 0.75):
         self.planner, self.body, self.goal_fn = planner, body, goal_fn
         self.obstacle_m, self.spacing_m = obstacle_m, spacing_m
-        self.doorways = [d for d in planner.setup.get("doorways", []) if d.get("has_leaf")]
+        self.doorways = planner.leafed_doorways()
 
     def activate(self, obs):
-        self.homing, self.points, self.index = True, None, 0
-        self.checks, self.passed = {}, set()
+        self.homing, self.points, self.index = Homing(self.body), None, 0
         self.state = dict(arrived=False, door_closed=None, blocked_steps=0, no_path=False, replans=0)
 
     def status(self):
@@ -99,66 +120,73 @@ class Navigate:
         goal = self.goal_fn(obs)
         pose = obs["pose_estimate"]
         path = None if goal is None else self.planner.plan(pose[:2], goal[:2])
-        if path is None:
-            self.state["no_path"] = True
-            self.points = None
+        if path is None or len(path) < 2:
+            self.state["no_path"], self.points = True, None
             return
         self.state["no_path"] = False
         self.goal = np.asarray(goal, dtype=float)
-        self.points = subgoals(path, self.spacing_m)
-        self.index = 0
-        # A doorway with a leaf on the path: stop before it and look whether it is passable.
-        self.checks = {}
         dense = np.concatenate([np.linspace(a, b, 20) for a, b in zip(path[:-1], path[1:])])
+        s_dense = np.r_[0, np.cumsum(np.linalg.norm(np.diff(dense, axis=0), axis=1))]
+        goals = subgoals(path, self.spacing_m)
+        s_goals = np.array([s_dense[np.argmin(np.linalg.norm(dense - g, axis=1))] for g in goals])
+        points = [(s, g, None) for s, g in zip(s_goals, goals)]
+        points[-1] = (np.inf, goals[-1], None)  # the goal stays last
         for i, door in enumerate(self.doorways):
-            if i in self.passed:
+            centre = self.planner.doorway_centre(door)
+            gaps = np.linalg.norm(dense - centre, axis=1)
+            if gaps.min() > self.CROSS_NEAR_M:
                 continue
-            gaps = np.linalg.norm(dense - np.asarray(door["xy"]), axis=1)
-            if gaps.min() < self.DOORWAY_NEAR_M:
-                k = int(np.argmin(gaps))
-                s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(dense[:k + 1], axis=0), axis=1))]
-                before = int(np.searchsorted(s, max(0.0, s[-1] - self.CHECK_BEFORE_M)))
-                self.checks[i] = dense[min(before, k)]
+            k = int(np.argmin(gaps))
+            normal = np.asarray(door.get("normal") or (1.0, 0.0), dtype=float)
+            s_k = s_dense[k]
+            before = dense[max(0, int(np.searchsorted(s_dense, s_k - 1.0)))]
+            after = dense[min(len(dense) - 1, int(np.searchsorted(s_dense, s_k + 1.0)))]
+            if np.linalg.norm(before - centre) < 0.3:  # path starts in the doorway: use the robot's side
+                before = pose[:2]
+            side = 1.0 if (before - centre) @ normal >= 0 else -1.0
+            ends_inside = np.linalg.norm(after - centre) < 0.3
+            if not ends_inside and side * ((after - centre) @ normal) > 0:
+                continue  # passes the doorway along the wall without crossing it
+            last = len(points) - 1
+            points = [p for j, p in enumerate(points) if abs(p[0] - s_k) > 1.0 or j == last]
+            points += [(s_k - 0.01, centre + side * self.PRE_M * normal, i),
+                       (s_k + 0.01, centre - side * self.POST_M * normal, None)]
+        points.sort(key=lambda p: p[0])
+        self.points, self.index = [(p[1], p[2]) for p in points], 0
 
     def action(self, obs):
-        if self.homing:
-            action, done = self.body.toward_home(obs)
-            if not done:
-                return dict(action, base=np.zeros(3))
-            self.homing = False
+        if self.homing is not None:
+            act = self.homing.action(obs)
+            if act is not None:
+                return act
+            self.homing = None
         if self.points is None:
             self._plan(obs)
             if self.points is None:
                 return hold()
         pose = obs["pose_estimate"]
-        # Doorway checks come first along the path.
-        for i, point in sorted(self.checks.items(), key=lambda kv: np.linalg.norm(kv[1] - pose[:2])):
-            if np.linalg.norm(point - pose[:2]) < 0.15:
-                door = np.asarray(self.doorways[i]["xy"], dtype=float)
-                facing = wrap(math.atan2(door[1] - pose[1], door[0] - pose[0]) - pose[2])
-                if abs(facing) > 0.1:
-                    return {"base": np.array([0.0, 0.0, float(np.clip(facing, -MAX_TURN_RAD, MAX_TURN_RAD))])}
-                free = pc.passage_free(obs, door, pose)
-                if free:
-                    self.passed.add(i)
-                    del self.checks[i]
-                    self.state["door_closed"] = None
-                    break
-                self.state["door_closed"] = i
-                return hold()
-            break
+        while self.index < len(self.points):
+            target, check = self.points[self.index]
+            if np.linalg.norm(target - pose[:2]) > 0.1:
+                break
+            if check is None:
+                self.index += 1
+                continue
+            # At the check point before a leafed doorway: face it, then look whether it is passable.
+            centre = self.planner.doorway_centre(self.doorways[check])
+            facing = wrap(math.atan2(centre[1] - pose[1], centre[0] - pose[0]) - pose[2])
+            if abs(facing) > 0.1:
+                return {"base": np.array([0.0, 0.0, float(np.clip(facing, -MAX_TURN_RAD, MAX_TURN_RAD))])}
+            if pc.passage_free(obs, centre, pose):
+                self.state["door_closed"] = None
+                self.index += 1
+                continue
+            self.state["door_closed"] = check
+            return hold()
         if self.index >= len(self.points):
             self.state["arrived"] = bool(np.linalg.norm(self.goal[:2] - pose[:2]) < self.ARRIVE_M)
             return hold()
-        target = self.points[self.index]
-        pending = [p for p in self.checks.values()]
-        if pending:
-            nearest = min(pending, key=lambda p: np.linalg.norm(p - pose[:2]))
-            if np.linalg.norm(nearest - pose[:2]) < np.linalg.norm(target - pose[:2]):
-                target = nearest
-        if np.linalg.norm(target - pose[:2]) < 0.1 and not any(np.allclose(target, p) for p in pending):
-            self.index += 1
-            return self.action(obs)
+        target = self.points[self.index][0]
         step = planar_step(pose, target)
         if np.hypot(*step[:2]) > 0 and pc.obstacle_ahead(obs, self.obstacle_m, direction=pc.to_base(
                 np.asarray([pose[:2] + step[:2]]), pose)[0]):
@@ -174,34 +202,70 @@ class Navigate:
         self.points = None
 
 
-class StandRule:
-    """Where MolmoBot's data places the robot relative to the target: `distance_m` from the target (horizontal,
-    base centre to target), facing it. Values come from measured chain hand-overs
-    (`prepared/approach/geometry.json`), not chosen here."""
+class PickStand:
+    """Pick hand-over: `distance_m` from the object (horizontal, base centre to object), facing it."""
 
     def __init__(self, distance_m: float, tolerance_m: float, yaw_tolerance_rad: float):
         self.distance_m, self.tolerance_m, self.yaw_tolerance_rad = distance_m, tolerance_m, yaw_tolerance_rad
 
-    def pose(self, target_xy, robot_pose):
+    def pose(self, target_xy, robot_pose, normal=None):
         d = np.asarray(target_xy, dtype=float)[:2] - np.asarray(robot_pose, dtype=float)[:2]
         yaw = math.atan2(d[1], d[0])
         stand = np.asarray(target_xy, dtype=float)[:2] - self.distance_m * np.array([math.cos(yaw), math.sin(yaw)])
         return np.array([stand[0], stand[1], yaw])
 
-    def reached(self, target_xy, robot_pose) -> bool:
+    def reached(self, goal, target_xy, robot_pose) -> bool:
         d = np.asarray(target_xy, dtype=float)[:2] - np.asarray(robot_pose, dtype=float)[:2]
         yaw_error = wrap(math.atan2(d[1], d[0]) - robot_pose[2])
         return abs(np.hypot(*d) - self.distance_m) < self.tolerance_m and abs(yaw_error) < self.yaw_tolerance_rad
 
 
-class Approach:
-    """status: found, target_map (x y z), at_pose, scanned_rad."""
+class DoorStand:
+    """Door hand-over: `distance_m` from the handle, `normal_angle_rad` off the door normal on the robot's side
+    (on whichever side of the normal the robot already is), facing the handle. The normal comes from the setup
+    map's doorway; no hinge side is needed."""
 
-    def __init__(self, pointer, query: str, stand: StandRule, body, *, remeasure: int = 10):
-        self.pointer, self.query, self.stand, self.body, self.remeasure = pointer, query, stand, body, remeasure
+    def __init__(self, distance_m: float, normal_angle_rad: float, tolerance_m: float, yaw_tolerance_rad: float):
+        self.distance_m, self.normal_angle_rad = distance_m, normal_angle_rad
+        self.tolerance_m, self.yaw_tolerance_rad = tolerance_m, yaw_tolerance_rad
+        self.fallback = PickStand(distance_m, tolerance_m, yaw_tolerance_rad)
+
+    def pose(self, target_xy, robot_pose, normal=None):
+        """`robot_pose` is the reference for the side and direction (the approach uses the pose at first sighting,
+        so the goal does not flip while the robot moves)."""
+        if normal is None:
+            return self.fallback.pose(target_xy, robot_pose)
+        handle = np.asarray(target_xy, dtype=float)[:2]
+        rel = np.asarray(robot_pose, dtype=float)[:2] - handle
+        n = np.asarray(normal, dtype=float)
+        n = n if rel @ n >= 0 else -n
+        wall = np.array([-n[1], n[0]])
+        side = 1.0 if rel @ wall >= 0 else -1.0
+        a = self.normal_angle_rad
+        stand = handle + self.distance_m * (math.cos(a) * n + side * math.sin(a) * wall)
+        return np.array([stand[0], stand[1], math.atan2(handle[1] - stand[1], handle[0] - stand[0])])
+
+    def reached(self, goal, target_xy, robot_pose) -> bool:
+        position = np.linalg.norm(goal[:2] - np.asarray(robot_pose, dtype=float)[:2])
+        d = np.asarray(target_xy, dtype=float)[:2] - np.asarray(robot_pose, dtype=float)[:2]
+        facing = abs(wrap(math.atan2(d[1], d[0]) - robot_pose[2]))
+        return position < max(self.tolerance_m, 0.1) and facing < self.yaw_tolerance_rad
+
+
+class Approach:
+    """status: found, target_map (x y z), at_pose, scanned_rad. `rule_fn()` gives the standing rule now (for doors
+    it depends on the push/pull attempt); `normal_fn(target_xy)` gives the doorway normal from the setup map."""
+
+    def __init__(self, pointer, query: str, rule_fn, body, *, normal_fn=None, remeasure: int = 10):
+        self.pointer, self.query, self.rule_fn, self.body = pointer, query, rule_fn, body
+        self.normal_fn, self.remeasure = normal_fn, remeasure
 
     def activate(self, obs):
-        self.target, self.steps, self.scanned, self.homing = None, 0, 0.0, True
+        if self.pointer is None:
+            raise RuntimeError("Approach needs a pointer (level O2: DiagnosticPointer; level R: learned pointer)")
+        self.rule = self.rule_fn()
+        self.target, self.steps, self.scanned, self.homing = None, 0, 0.0, Homing(self.body)
+        self.anchor = None  # robot pose when the target was first seen: fixes the side of the standing pose
         self.state = dict(found=False, target_map=None, at_pose=False, scanned_rad=0.0)
 
     def status(self):
@@ -218,11 +282,11 @@ class Approach:
         return pc.to_map(np.median(points, axis=0)[None], obs["pose_estimate"])[0]
 
     def action(self, obs):
-        if self.homing:
-            action, done = self.body.toward_home(obs)
-            if not done:
-                return dict(action, base=np.zeros(3))
-            self.homing = False
+        if self.homing is not None:
+            act = self.homing.action(obs)
+            if act is not None:
+                return act
+            self.homing = None
         pose = obs["pose_estimate"]
         if self.target is None or self.steps % self.remeasure == 0:
             measured = self._measure(obs)
@@ -233,13 +297,18 @@ class Approach:
             self.scanned += MAX_TURN_RAD
             self.state["scanned_rad"] = self.scanned
             return {"base": np.array([0.0, 0.0, MAX_TURN_RAD])}
+        if self.anchor is None:
+            self.anchor = np.asarray(pose, dtype=float).copy()
+        normal = None if self.normal_fn is None else self.normal_fn(self.target[:2])
         self.state.update(found=True, target_map=self.target.tolist())
-        if self.stand.reached(self.target, pose):
+        goal = self.rule.pose(self.target, self.anchor, normal)
+        self.state["goal"] = goal.tolist()
+        if self.rule.reached(goal, self.target, pose):
             self.state["at_pose"] = True
             return hold()
         self.state["at_pose"] = False
-        goal = self.stand.pose(self.target, pose)
-        step = planar_step(pose, goal[:2], goal[2], face_motion=False, speed=0.03)
+        far = np.linalg.norm(goal[:2] - pose[:2]) > 0.3
+        step = planar_step(pose, goal[:2], goal[2], face_motion=far, speed=MAX_STEP_M if far else 0.03)
         toward = pc.to_base(np.asarray([pose[:2] + step[:2]]), pose)[0]
         if np.hypot(*step[:2]) > 1e-3 and toward[0] > 0 and pc.obstacle_ahead(
                 obs, 0.2, half_width_m=0.3, direction=toward):
@@ -251,19 +320,22 @@ class Approach:
 
 
 class MolmoBotSkill:
-    """Pretrained MolmoBot. mode "door": point prompt + conditioning image (its door+open configuration), with
-    the handle point from our pointer, located in 3D with head depth and projected into the head camera.
-    mode "pick": no point, no conditioning image, unclamped gripper (its pick configuration)."""
+    """Pretrained MolmoBot. mode "door": point prompt + conditioning image (its door+open configuration), with the
+    handle point from our pointer, located in 3D with head depth and projected into the head camera.
+    mode "pick": no point, no conditioning image, unclamped gripper (its pick configuration).
+    `prompt_fn()` gives MolmoBot's own task text at activation (its training prompts, not the chain instruction)."""
 
-    def __init__(self, shared: dict, mode: str, instruction: str, *, pointer=None, query=None, seed: int = 0):
+    def __init__(self, shared: dict, mode: str, prompt_fn, *, pointer=None, query=None, seed: int = 0):
         if mode not in ("door", "pick"):
             raise ValueError(mode)
-        self.shared, self.mode, self.instruction = shared, mode, instruction
+        self.shared, self.mode, self.prompt_fn = shared, mode, prompt_fn
         self.pointer, self.query, self.seed = pointer, query, seed
         self.policy = None
 
     def activate(self, obs):
-        base = self.shared["molmobot"]
+        base = self.shared.get("molmobot")
+        if base is None:
+            raise RuntimeError("MolmoBot is not loaded (GPU run needed)")
         attempts = self.shared.setdefault("attempts", {}).get(self.mode, 0)
         self.shared["attempts"][self.mode] = attempts + 1
         policy = copy.copy(base)
@@ -272,10 +344,10 @@ class MolmoBotSkill:
         policy._conditioning_points = policy._conditioning_image = None
         policy.action_generator_seed = self.seed + 1000 * (self.mode == "pick") + attempts
         policy.reset()
-        self.policy, self.points = policy, None
+        self.policy, self.points, self.prompt = policy, None, self.prompt_fn()
         if self.mode == "door":
             self.points = self._handle_points(obs)
-        self.state = dict(point_found=self.points is not None, steps=0)
+        self.state = dict(point_found=self.points is not None, steps=0, prompt=self.prompt)
 
     def _handle_points(self, obs):
         pixels = None if self.pointer is None else self.pointer(obs, self.query)
@@ -297,7 +369,7 @@ class MolmoBotSkill:
         if self.policy is None:
             raise RuntimeError("MolmoBot skill not activated")
         model_input = {k: obs[k] for k in ("head_camera", "wrist_camera_l", "wrist_camera_r", "qpos")}
-        model_input["task"] = self.instruction
+        model_input["task"] = self.prompt
         if self.mode == "door" and self.points is not None:
             # MolmoBot's input key; the content is our pointer's point (guard.ALLOWED)
             model_input["object_image_points"] = self.points
@@ -309,7 +381,7 @@ class MolmoBotSkill:
 
 
 class Recover:
-    """Open the grippers, back off along the robot's own x axis (`back_m`), then arms home."""
+    """Open the grippers, back off along the robot's own heading (`back_m`), then arms home."""
 
     def __init__(self, body, *, back_m: float = 0.3, release_steps: int = 10):
         self.body, self.back_m, self.release_steps = body, back_m, release_steps
@@ -324,12 +396,12 @@ class Recover:
     def action(self, obs):
         self.steps += 1
         if self.steps <= self.release_steps:
-            return {g: np.array([GRIPPER_OPEN]) for g in GRIPPERS} | {"base": np.zeros(3)}
+            return dict(open_grippers(), base=np.zeros(3))
         if self.moved < self.back_m:
             self.moved += MAX_STEP_M / 2
             yaw = obs["pose_estimate"][2]
             back = -MAX_STEP_M / 2 * np.array([math.cos(yaw), math.sin(yaw)])
-            return {g: np.array([GRIPPER_OPEN]) for g in GRIPPERS} | {"base": np.array([back[0], back[1], 0.0])}
+            return dict(open_grippers(), base=np.array([back[0], back[1], 0.0]))
         action, done = self.body.toward_home(obs)
         self.state["done"] = done
         return dict(action, base=np.zeros(3))
