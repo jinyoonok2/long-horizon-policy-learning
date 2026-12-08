@@ -128,6 +128,16 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
    view) beside MolmoBot's head GoPro, as allowed by the information policy (class B).
    MolmoBot's inputs stay unchanged.
 
+8. **Template mix (December 8, amends 6):** the target is a few thousand successful
+   chains in total, over several templates; one template is not required. Wave 1
+   (480 houses, door template only) gave 144 successes: 338 of 609 chains failed at
+   the door, and 119 houses have no interior door with a leaf (86 are one-room
+   houses). From wave 2 on, each house runs a door chain and a navigate → pick
+   chain; a house without a door chain runs navigate → pick only. Door chains that
+   failed only at the pick also give a navigate → open door → navigate segment
+   (`chain_data/salvage.py`; 95 from wave 1). Same-task door retries are not used:
+   0 of 19 door-stage failures recovered on a rerun.
+
 ## Next steps
 
 1. Look up the noise levels (decision 3); download Qwen3.5-9B again (decision 5).

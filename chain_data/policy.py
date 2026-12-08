@@ -1541,18 +1541,58 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             return
         self._navigation_grid_ready = True
         self._unblocked_grid = self.nav_policy.nav_planner.downscaled_grid.copy()
-        if self.config.policy_config.block_door_leaf:
+        if self.config.policy_config.block_door_leaf and self.task.has_door:
             try:
                 self._block_door_leaf()
             except Exception as exc:  # navigate without the leaf rather than lose the chain; recorded
                 log.exception("[CHAIN] could not block the door leaf")
                 self.pick_result["door_leaf_error"] = f"{type(exc).__name__}: {exc}"[:300]
+        if not self.task.uses_door:
+            try:
+                self._block_closed_door_leaves()
+            except Exception as exc:  # recorded; the sampler already keeps the route out of closed doors
+                log.exception("[CHAIN] could not block the closed doors")
+                self.pick_result["closed_doors_error"] = f"{type(exc).__name__}: {exc}"[:300]
+
+    def _block_closed_door_leaves(self) -> None:
+        """navigate>pick: every door leaf (all closed) as an A* obstacle.
+
+        LRL's A* grid comes from the static scene, so a closed doorway looks free. The start sampler keeps
+        the route inside rooms joined by openings without a leaf; this keeps A* from cutting through a
+        closed door anyway. Points along each leaf box's long horizontal axis, door_leaf_clearance_m around.
+        """
+        planner = self.nav_policy.nav_planner
+        env = self.task.env
+        model, data = env.current_model, env.current_data
+        names = env.object_managers[env.current_batch_index].find_door_names()
+        grid = planner.downscaled_grid.copy()
+        radius = int(np.ceil(self.config.policy_config.door_leaf_clearance_m / planner.grid_spacing))
+        rows, cols = np.ogrid[: grid.shape[0], : grid.shape[1]]
+        z = float(self.robot_view.base.pose[2, 3])
+        blocked = 0
+        for name in names:
+            for _, centre, rotation, dims in door_leaf_boxes(model, data, model.body(name).id):
+                length, i = max((float(dims[k] * np.linalg.norm(rotation[:2, k])), k) for k in range(3))
+                axis = rotation[:2, i] / max(float(np.linalg.norm(rotation[:2, i])), 1e-9)
+                count = max(2, int(np.ceil(length / (planner.grid_spacing / 2))) + 1)
+                for t in np.linspace(-0.5, 0.5, count):
+                    xy = centre[:2] + t * length * axis
+                    r, c = planner.discretize_location(np.array([xy[0], xy[1], z]))
+                    disk = (rows - r) ** 2 + (cols - c) ** 2 <= radius ** 2
+                    blocked += int(np.count_nonzero(grid & disk))
+                    grid[disk] = False
+        planner._downscaled_grid = grid
+        planner._dt = None  # distance transform and graph are rebuilt from the new grid
+        planner._graph = None
+        self.pick_result["closed_doors_blocked"] = len(names)
+        self.pick_result["closed_door_cells_blocked"] = blocked
 
     def _keep_connected(self, goal: np.ndarray, z: float) -> bool:
         """Undo the leaf block if it cuts the robot off from ``goal``; False if still not connected."""
         if self._grid_connected(goal, z):
             return True
-        if self.pick_result.get("door_leaf_cells_blocked") and not self.pick_result.get("door_leaf_block_reverted"):
+        if (self.pick_result.get("door_leaf_cells_blocked") or self.pick_result.get("closed_door_cells_blocked")) \
+                and not self.pick_result.get("door_leaf_block_reverted"):
             # The grid is already shrunk by the robot radius, so the blocked leaf can close the doorway
             # or enclose the robot (v10 house 1: 345 cells, "not reachable"): navigate without it.
             planner = self.nav_policy.nav_planner
@@ -2047,6 +2087,13 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         other = [row[3] > 0 for row in hold]
         return min(rises) >= threshold and not any(other) and 2 * sum(robot) >= len(robot)
 
+    def _start_nav_pick(self):
+        """navigate>pick (task.NAV_PICK_TEMPLATE): no door stage; the arms start at ARM_HOME (RB-Y1 init
+        pose, where the door template's retract leaves them), so the chain goes straight to the object."""
+        self.door_result = dict(skipped=True)
+        self._start_object_navigation()
+        return self._object_navigation_action()
+
     def _start_pick_only(self):
         """Diagnostic mode (policy.pick_only): the base starts at the sampled approach pose, only the pick runs.
 
@@ -2081,6 +2128,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self._count()
         if self.config.policy_config.pick_only and self.stage == ChainStage.NAVIGATE_DOOR:
             return self._start_pick_only()
+        if self.stage == ChainStage.NAVIGATE_DOOR and not self.task.uses_door:
+            return self._start_nav_pick()
         if self.stage in (ChainStage.NAVIGATE_DOOR, ChainStage.FINAL_ALIGN, ChainStage.DOOR_OPENING):
             door_steps = self.stage_steps.get(ChainStage.DOOR_OPENING.value, 0)
             if door_steps > self.config.policy_config.door_max_steps:

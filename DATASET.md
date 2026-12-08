@@ -109,6 +109,12 @@ separately and never mixed into training inputs of the R models.
   expert chains from about 1,500 train houses (at most 2 per house) plus 1,000
   perturbed chains; evaluation on the 100 val houses with a normal and a perturbed
   start each (200 runs).
+- **Template mix (December 8, PROJECT_PLAN decision 8):** a few thousand chains in
+  total over several templates. Trial records carry `chain_template`:
+  `navigate>open_door>navigate>pick` or `navigate>pick` (no door stage; the door
+  task's door slot holds an unused closed door, recorded as `task_door_body_name`).
+  `salvage.json` in a dataset lists `navigate>open_door>navigate` segments cut from
+  door chains that failed only at the pick (rows up to the pick start).
 
 ---
 

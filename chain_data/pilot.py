@@ -25,6 +25,13 @@ export PYTHONPATH="$PILOT_RUN/code:$BASELINE_REPO:$BASELINE_REPO/LRL_project:$PY
 export RBY1_CUROBO_SERVER_URLS=local MUJOCO_EGL_DEVICE_ID=0
 module load cuda/12.8.1 gcc/12.4.0
 cd "$PILOT_RUN/code"
+# Chained waves: stop file, previous run's health, total so far (chain_data.guard). 3 = stop, no simulation.
+set +e
+"$PART_PYTHON" -u -m chain_data.guard --plan "$PILOT_RUN/plan.json"
+guard=$?
+set -e
+if [ "$guard" = 3 ]; then exit 0; fi
+if [ "$guard" != 0 ]; then echo "guard failed with $guard" >&2; exit 1; fi
 exec "$PART_PYTHON" -u -m chain_data.pilot run --plan "$PILOT_RUN/plan.json" --index "$SLURM_ARRAY_TASK_ID"
 '''
 
@@ -82,7 +89,7 @@ def sample(args):
     opengl_rendering.MjOpenGLRenderer.__init__ = cpu_init
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    config = make_config(args.houses, args.n, output)
+    config = make_config(args.houses, args.n, output, overrides=args.set)
     if config.policy_config is None:
         # No GPU: the cuRobo experts cannot be configured. The sampler only needs the A* settings
         # (connectivity grid); without the pick expert there are no grasp collision bodies, so the
@@ -104,6 +111,10 @@ def sample(args):
                 tc = task.config.task_config
                 doors = {d: sampler.env.mj_datas[0].xpos[sampler.env.mj_model.body(d).id].copy()
                          for d in sampler.rooms.door_rooms if sampler.rooms.door_pair(d)}
+                start_xy = np.asarray(tc.robot_base_pose[:2], dtype=float)
+                row.update(template=tc.chain_template, fallback=tc.template_fallback,
+                           start_to_approach_m=round(float(np.linalg.norm(
+                               np.asarray(tc.pick_approach_pose[:2]) - start_xy)), 2))
                 row.update(status="ok", instruction=task.get_task_description(), door=tc.door_body_name,
                            door_rooms=sampler.rooms.door_pair(tc.door_body_name), start_room=tc.start_room_type,
                            pick_room=tc.pick_room_type, object=tc.pickup_obj_name,
@@ -118,6 +129,7 @@ def sample(args):
             row["seconds"] = round(time.time() - started, 1)
             print(json.dumps(row, default=str), flush=True)
             results.append(row)
+            sampler.house_trials[house] += 1  # as a recorded trial: the template schedule moves on
     (output / "sample_check.json").write_text(json.dumps(results, indent=2, default=str) + "\n")
 
 
@@ -157,26 +169,57 @@ def run(args):
 
 
 def plan(args):
+    submit_run(args.name or f"chain_pilot_{args.date}", args.house_list or PILOT_HOUSES[: args.houses],
+               args.samples_per_house, args.seed, args.set, args.purpose, args, submit=args.submit)
+
+
+def chain(args):
+    """Queue runs one after another (each array waits for the previous one) with the guard (chain_data.guard).
+
+    Spec JSON: {"runs": [{"name", "houses", "samples_per_house", "seed", "set", "purpose"}, ...],
+    "first_previous": run checked by the first run's guard, "first_dependency": job id or null,
+    "stop_at_total_successes", "count_datasets", "max_unfinished_house_fraction", "min_success_rate"}.
+    """
+    spec = json.loads(args.spec.read_text())
+    previous, dependency, jobs = spec.get("first_previous"), spec.get("first_dependency"), []
+    for run in spec["runs"]:
+        guard = dict(previous=previous, stop_at_total_successes=spec.get("stop_at_total_successes"),
+                     count_datasets=spec.get("count_datasets", []),
+                     max_unfinished_house_fraction=spec.get("max_unfinished_house_fraction", 0.10),
+                     min_success_rate=spec.get("min_success_rate", 0.15))
+        job = submit_run(run["name"], run["houses"], run["samples_per_house"], run["seed"], run.get("set"),
+                         run["purpose"], args, submit=args.submit, guard=guard, dependency=dependency)
+        jobs.append(dict(name=run["name"], job=job, after=dependency, houses=len(run["houses"])))
+        previous, dependency = run["name"], job
+    print(json.dumps(jobs, indent=1))
+
+
+def submit_run(name, houses, samples_per_house, seed, overrides, purpose, args, submit=False, guard=None,
+               dependency=None):
     store = Path(os.environ["PART_BASELINE_ROOT"])
-    name = args.name or f"chain_pilot_{args.date}"
     run_dir = store / "recordings" / name
     output = store / "datasets" / name
     if run_dir.exists():
         raise FileExistsError(run_dir)
-    houses = args.house_list or PILOT_HOUSES[: args.houses]
-    make_config(houses[:1], 1, "/tmp/override_check", overrides=args.set)  # unknown fields fail here
-    plan = dict(overrides=args.set or [], purpose="decision 6 pilot: chain feasibility, expert success per stage, time and disk per chain",
-                template="navigate>open_door>navigate>pick", output=str(output), split="procthor-10k train",
-                houses=houses, samples_per_house=args.samples_per_house, seed=args.seed, git=git_state())
+    check = make_config(houses[:1], 1, "/tmp/override_check", overrides=overrides)  # unknown fields fail here
+    sampler_config = check.task_sampler_config
+    plan = dict(name=name, overrides=overrides or [], purpose=purpose,
+                template=" | ".join(sampler_config.template_schedule),
+                template_schedule=list(sampler_config.template_schedule),
+                nav_pick_fallback=sampler_config.nav_pick_fallback, output=str(output), split="procthor-10k train",
+                houses=list(houses), samples_per_house=samples_per_house, seed=seed, guard=guard,
+                dependency=dependency, git=git_state())
     command = ["sbatch", "--parsable", "--account=xna8aw_base", "--partition=gpu", "--gres=gpu:1",
                "--constraint=" + args.constraint, "--cpus-per-task=8", "--mem=" + args.mem, "--time=" + args.time,
                "--no-requeue", f"--array=0-{len(houses) - 1}%{args.parallel}", "--job-name=chain-pilot",
                f"--export=ALL,PILOT_RUN={run_dir},BASELINE_REPO={ROOT}",
                f"--output={run_dir}/logs/%A_%a.out", f"--error={run_dir}/logs/%A_%a.err", str(run_dir / "worker.sh")]
-    if not args.submit:
-        print(json.dumps(plan, indent=2))
+    if dependency:
+        command.insert(2, f"--dependency=afterany:{dependency}")
+    if not submit:
+        print(json.dumps({k: v for k, v in plan.items() if k != "houses"}, indent=2), "houses:", len(houses))
         print(" ".join(command))
-        return
+        return f"<{name}>"
     if any("chain_data" in line for line in plan["git"]["dirty"]):
         raise RuntimeError("commit chain_data before submitting: " + str(plan["git"]["dirty"]))
     (run_dir / "logs").mkdir(parents=True)
@@ -187,8 +230,9 @@ def plan(args):
     (run_dir / "worker.sh").write_text(WORKER)
     (run_dir / "worker.sh").chmod(0o755)
     job = subprocess.check_output(command, text=True).strip().split(";")[0]
-    (run_dir / "jobs.json").write_text(json.dumps(dict(array=job, houses=houses)) + "\n")
+    (run_dir / "jobs.json").write_text(json.dumps(dict(array=job, houses=list(houses))) + "\n")
     print("submitted", job, run_dir)
+    return job
 
 
 def summary(args):
@@ -222,6 +266,15 @@ def summary(args):
                   mb_per_chain=round(disk / 1e6 / max(len(trials), 1), 1),
                   gpus=dict(Counter(h.get("gpu_name") for h in houses)),
                   house_hours=round(sum(h.get("seconds", 0) for h in houses) / 3600, 2))
+    by_template = {}
+    for t in trials:
+        row = by_template.setdefault(t.get("chain_template") or "navigate>open_door>navigate>pick",
+                                     dict(chains=0, successes=0, fallback=0, outcome=Counter()))
+        row["chains"] += 1
+        row["successes"] += bool(t["success"])
+        row["fallback"] += bool(t.get("template_fallback"))
+        row["outcome"][outcome(t)] += 1
+    report["by_template"] = {k: dict(v, outcome=dict(v["outcome"])) for k, v in by_template.items()}
     print(json.dumps(report, indent=2))
 
 
@@ -233,7 +286,10 @@ def main():
     s.add_argument("--n", type=int, default=2)
     s.add_argument("--output", default=os.path.join(os.environ.get("PART_BASELINE_ROOT", "/tmp"), "scratch",
                                                     "chain_sample_check"))
+    s.add_argument("--set", action="append", default=None, help="config override, as for plan")
     p = sub.add_parser("plan")
+    p.add_argument("--purpose", default="decision 6 pilot: chain feasibility, expert success per stage, "
+                                        "time and disk per chain")
     p.add_argument("--date", default=time.strftime("%Y%m%d"))
     p.add_argument("--name", default=None, help="run name (default chain_pilot_<date>)")
     p.add_argument("--houses", type=int, default=20)
@@ -241,11 +297,14 @@ def main():
     p.add_argument("--set", action="append", default=None, help="config override name=json_value; policy.<f> for policy")
     p.add_argument("--samples-per-house", type=int, default=2)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb|rtx_4000_ada|a4000|a16")  # not rtx_6000: lotus (Turing) has no cuRobo kernels
-    p.add_argument("--mem", default="128G")
-    p.add_argument("--time", default="06:00:00")
-    p.add_argument("--parallel", type=int, default=10)
-    p.add_argument("--submit", action="store_true")
+    c = sub.add_parser("chain")
+    c.add_argument("--spec", type=Path, required=True)
+    for q in (p, c):
+        q.add_argument("--constraint", default="a40|a100_40gb|a100_80gb|h100_94gb|rtx_4000_ada|a4000|a16")  # not rtx_6000: lotus (Turing) has no cuRobo kernels
+        q.add_argument("--mem", default="128G")
+        q.add_argument("--time", default="06:00:00")
+        q.add_argument("--parallel", type=int, default=10)
+        q.add_argument("--submit", action="store_true")
     r = sub.add_parser("run")
     r.add_argument("--plan", type=Path, required=True)
     r.add_argument("--index", type=int, required=True)
@@ -253,7 +312,7 @@ def main():
     m.add_argument("--date", default=time.strftime("%Y%m%d"))
     m.add_argument("--name", default=None)
     args = parser.parse_args()
-    {"sample": sample, "plan": plan, "run": run, "summary": summary}[args.command](args)
+    {"sample": sample, "plan": plan, "chain": chain, "run": run, "summary": summary}[args.command](args)
 
 
 if __name__ == "__main__":

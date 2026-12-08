@@ -8,6 +8,10 @@ grasps from the approach pose). The approach pose is sampled like the pick sampl
 (0-0.7 m, facing the object) but at the robot's floor height, so only objects 0.50-1.05 m
 above the base qualify: the range MolmoBot's pick data covers (base z = object z - 0.75 +
 U(-0.30, 0.25)).
+
+Templates (sampler.template_schedule, per trial of a house): the door chain above, or
+navigate>pick (same pick rules, start 2-6 m from the object in the pick room's open area). A
+scheduled door trial falls back to navigate>pick in a house without a door chain.
 """
 from collections import Counter
 import json
@@ -18,6 +22,7 @@ import mujoco
 import numpy as np
 
 from molmo_spaces.env.arena.arena_utils import modify_mjmodel_thor_articulated
+from molmo_spaces.env.data_views import Door
 from molmo_spaces.env.object_manager import Context
 from molmo_spaces.tasks.pick_task_sampler import PickTaskSampler
 from molmo_spaces.tasks.task_sampler_errors import HouseInvalidForTask, RobotPlacementError
@@ -35,6 +40,7 @@ from lrl_molmospaces_extensions.tasks.nav_to_door_opening_task_sampler import (
 )
 
 from chain_data.rooms import HouseRooms
+from chain_data.templates import DOOR_TEMPLATE, NAV_PICK_TEMPLATE
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +76,24 @@ def start_pushes_door(model, data, door_name: str, start_xy) -> bool:
     return bool(side * swing < 0)
 
 
+class NoDoor:
+    """Stand-in returned for navigate>pick in a house without a door body.
+
+    MolmoSpaces' door sampler copies the door's name and hinge range into the task config; with this the
+    task gets door_body_name None and NavDoorPickTask builds itself without a door.
+    """
+
+    name = None
+
+    @staticmethod
+    def get_hinge_joint_index() -> int:
+        return 0
+
+    @staticmethod
+    def get_joint_range(index: int) -> tuple[float, float]:
+        return (0.0, 0.0)
+
+
 class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     pickup_types: list[str] = []  # any type, as RBY1 pick data generation
     pick_mass_limit: float = 100.0
@@ -102,6 +126,19 @@ class NavDoorPickTaskSamplerConfig(NavToDoorOpeningTaskSamplerConfig):
     # THOR door assets (e.g. "Doorway_4") the chain may use: None = all; exclude_door_assets is applied after it.
     door_assets: list[str] | None = None
     exclude_door_assets: list[str] = []
+    # Chain template of each trial: trial k of a house (k recorded trials before it) uses
+    # template_schedule[k % len]. Templates: task.DOOR_TEMPLATE, task.NAV_PICK_TEMPLATE.
+    template_schedule: list[str] = ["navigate>open_door>navigate>pick"]
+    # A door trial in a house without a door chain (no interior door next to a room with pick candidates,
+    # or none of the allowed assets) runs navigate>pick instead. Wave 1: 119 of 480 houses had no
+    # interior door with a leaf (86 of them are one-room houses).
+    nav_pick_fallback: bool = True
+    # navigate>pick start: sampled 2-6 m around the object (as the door start around the door), at least
+    # nav_pick_min_start_distance_m from the approach pose, in the pick room or a room joined to it by
+    # openings without a leaf (Doorframe_*), so the route never needs a closed door.
+    nav_pick_start_radius_range: tuple[float, float] = (2.0, 6.0)
+    nav_pick_min_start_distance_m: float = 1.5
+    nav_pick_start_tries: int = 10
 
 
 class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
@@ -185,18 +222,24 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         task_config = task.config.task_config
         self.trial_index += 1
         self.house_trials[self.current_house_index] += 1
+        template = getattr(task_config, "chain_template", None) or DOOR_TEMPLATE
+        uses_door = template == DOOR_TEMPLATE
         record = dict(
-            schema_version=1, house_index=self.current_house_index, trial=self.trial_index, seed=seed,
+            schema_version=2, chain_template=template, template_fallback=getattr(task_config, "template_fallback", None),
+            house_index=self.current_house_index, trial=self.trial_index, seed=seed,
             success=bool(success), termination_reason=termination_reason,
             exception_type=type(exception).__name__ if exception is not None else None,
             exception_message=str(exception) if exception is not None else None,
             steps=int(task.num_steps_taken()) if hasattr(task, "num_steps_taken") else None,
-            door_body_name=task_config.door_body_name, door_rooms=self.rooms.door_pair(task_config.door_body_name),
+            # navigate>pick: the door task's door slot holds an unused closed door (task_door_body_name).
+            door_body_name=task_config.door_body_name if uses_door else None,
+            door_rooms=self.rooms.door_pair(task_config.door_body_name) if uses_door else None,
+            task_door_body_name=task_config.door_body_name,
             start_room=task_config.start_room_type, pick_room=task_config.pick_room_type,
             pickup_obj_name=task_config.pickup_obj_name, instruction=task.get_task_description(),
             pickup_obj_height_above_base=task_config.pickup_obj_height_above_base,
             robot_base_pose=task_config.robot_base_pose, pick_approach_pose=task_config.pick_approach_pose,
-            door_push=bool(task._is_pushing_door),
+            door_push=bool(task._is_pushing_door) if uses_door else None,
             chain=policy.chain_record() if hasattr(policy, "chain_record") else None,
             h5_saved=False, h5_path=None,
         )
@@ -229,22 +272,35 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
                 self.rejections["house_beyond_base_range"] += 1
                 self._write_sampling_summary()
                 raise HouseInvalidForTask(f"floor reaches {extent:.1f} m, beyond the base's {limit} m range")
+        task_config = self.config.task_config
+        template = self.scheduled_template()
+        task_config.chain_template = template
+        task_config.template_fallback = None
+        if template == NAV_PICK_TEMPLATE:
+            return self._sample_nav_pick_start(env, door_body_names)
+        if template != DOOR_TEMPLATE:
+            raise ValueError(f"unknown chain template {template!r}")
         doors = [d for d in door_body_names if self._pick_room_has_candidates(d)]
         include = self.config.task_sampler_config.door_assets
         exclude = set(self.config.task_sampler_config.exclude_door_assets)
+        no_door = None
         if include is not None or exclude:
             assets = {d: self._door_asset(env, d) for d in doors}
             kept = [d for d in doors if (include is None or assets[d] in include) and assets[d] not in exclude]
             if not kept and doors:
-                self.rejections["house_no_door_of_allowed_asset"] += 1
-                self._write_sampling_summary()
-                raise HouseInvalidForTask(f"no door of the allowed assets (doors: {sorted(set(assets.values()))})")
+                no_door = ("house_no_door_of_allowed_asset",
+                           f"no door of the allowed assets (doors: {sorted(set(assets.values()))})")
             doors = kept
-        if not doors:
-            self.rejections["house_no_door_to_pick_room"] += 1
+        if not doors and no_door is None:
+            no_door = ("house_no_door_to_pick_room", "no interior door next to a room with pickable objects")
+        if no_door is not None:
+            self.rejections[no_door[0]] += 1
+            if self.config.task_sampler_config.nav_pick_fallback:
+                task_config.chain_template = NAV_PICK_TEMPLATE
+                task_config.template_fallback = no_door[0]
+                return self._sample_nav_pick_start(env, door_body_names)
             self._write_sampling_summary()
-            raise HouseInvalidForTask("no interior door next to a room with pickable objects")
-        task_config = self.config.task_config
+            raise HouseInvalidForTask(no_door[1])
         for _ in range(self.config.task_sampler_config.max_chain_start_attempts):
             try:
                 door = super()._sample_door_and_place_robot(env, list(doors))
@@ -281,6 +337,80 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
             return door
         self._write_sampling_summary()
         raise RobotPlacementError("no feasible navigate-door-navigate-pick start")
+
+    def scheduled_template(self) -> str:
+        schedule = self.config.task_sampler_config.template_schedule
+        return schedule[self.house_trials[self.current_house_index] % len(schedule)]
+
+    def _sample_nav_pick_start(self, env, door_body_names: list[str]):
+        """navigate>pick: a pick target anywhere in the house and a start 2-6 m from it.
+
+        The task class is the door task: its door slot gets a door body kept closed and never used (an
+        exterior door when there is one; the record marks it unused), or NoDoor in a house without door
+        bodies, which makes the task build itself without a door. The start
+        must lie in the pick room's open area (rooms joined by openings without a leaf), so the route
+        needs no closed door; the chain expert also blocks every closed leaf in its A* grid.
+        """
+        sampler_config = self.config.task_sampler_config
+        task_config = self.config.task_config
+        if door_body_names:
+            door_name = sorted(door_body_names, key=lambda d: (self.rooms.door_pair(d) is not None, d))[0]
+            door = Door(door_name, env.mj_datas[0])
+            door.set_joint_position(door.get_hinge_joint_index(), 0.0)
+        else:
+            door = NoDoor()  # wave 1's no-door houses have no door body at all (exterior doors are not bodies)
+        robot_view = env.current_robot.robot_view
+        floor_z = float(robot_view.base.pose[2, 3])
+        low, high = sampler_config.pick_height_range
+        candidates = [c for c in self.pick_candidates if low <= c["z"] - floor_z <= high]
+        if not candidates:
+            self.rejections["nav_pick_no_object_in_height_range"] += 1
+            self._write_sampling_summary()
+            raise HouseInvalidForTask("no pick candidate in the height range")
+        order = np.random.permutation(len(candidates))
+        for attempt in range(sampler_config.max_chain_start_attempts):
+            candidate = candidates[int(order[attempt % len(order)])]
+            pick_room = candidate["room"]
+            area = self.rooms.open_area(pick_room)
+            obj_position = np.asarray(
+                env.object_managers[env.current_batch_index].get_object_by_name(candidate["name"]).position,
+                dtype=float)
+            placed = env.place_robot_near(
+                robot_view=robot_view, target=obj_position, max_tries=sampler_config.nav_pick_start_tries,
+                sampling_radius_range=sampler_config.nav_pick_start_radius_range,
+                robot_safety_radius=sampler_config.robot_safety_radius, preserve_z=floor_z, face_target=False,
+                check_camera_visibility=False)
+            if not placed:
+                self.rejections["nav_pick_start_placement_failed"] += 1
+                continue
+            robot_position = robot_view.base.pose[:3, 3].copy()
+            start_room = self.rooms.room_at(robot_position[:2])
+            if start_room not in area:
+                self.rejections["nav_pick_start_outside_open_area"] += 1
+                continue
+            target = self._try_pick_object(env, candidate["name"], pick_room, robot_position)
+            if target is None:
+                continue
+            distance = float(np.linalg.norm(np.asarray(target["pick_approach_pose"][:2]) - robot_position[:2]))
+            if distance < sampler_config.nav_pick_min_start_distance_m:
+                self.rejections["nav_pick_start_too_close"] += 1
+                continue
+            for key, value in target.items():
+                setattr(task_config, key, value)
+            task_config.start_room_id = start_room
+            task_config.start_room_type = self.rooms.room_type(start_room)
+            task_config.pick_room_id = pick_room
+            task_config.pick_room_type = self.rooms.room_type(pick_room)
+            tracked = list(task_config.tracked_object_names or [])
+            task_config.tracked_object_names = tracked + [target["pickup_obj_name"]]
+            self.rejections["accepted_nav_pick"] += 1
+            self._write_sampling_summary()
+            log.info("[CHAIN] navigate>pick (fallback %s): start in %s, pick %s in %s, %.2f m to the approach pose",
+                     task_config.template_fallback, task_config.start_room_type, target["pickup_obj_name"],
+                     task_config.pick_room_type, distance)
+            return door
+        self._write_sampling_summary()
+        raise RobotPlacementError("no feasible navigate-pick start")
 
     def _choose_pick_target(self, env, pick_room: str, robot_position: np.ndarray) -> dict | None:
         sampler_config = self.config.task_sampler_config

@@ -49,6 +49,11 @@ class HouseRooms:
             for room in house["rooms"]
         }
         json_doors = {door["id"]: (door.get("room0"), door.get("room1")) for door in house.get("doors", [])}
+        # Openings without a leaf (Doorframe_* assets): rooms joined by them are one open area.
+        self.openings: list[tuple[str, str]] = [
+            (door["room0"], door["room1"]) for door in house.get("doors", [])
+            if str(door.get("assetId", "")).startswith("Doorframe") and door.get("room0") != door.get("room1")
+            and door.get("room0") in self.rooms and door.get("room1") in self.rooms]
         # Door panel bodies -> the two rooms of their doorway (scene metadata keeps the ProcTHOR id).
         self.door_rooms: dict[str, tuple[str, str]] = {}
         for key, value in (scene_metadata or {}).get("objects", {}).items():
@@ -68,6 +73,18 @@ class HouseRooms:
 
     def room_type(self, room_id: str | None) -> str | None:
         return None if room_id is None else self.rooms[room_id]["type"]
+
+    def open_area(self, room_id: str) -> set[str]:
+        """``room_id`` and every room reachable from it through openings without a leaf."""
+        area, stack = {room_id}, [room_id]
+        while stack:
+            room = stack.pop()
+            for a, b in self.openings:
+                for here, there in ((a, b), (b, a)):
+                    if here == room and there not in area:
+                        area.add(there)
+                        stack.append(there)
+        return area
 
     def door_pair(self, door_body_name: str) -> tuple[str, str] | None:
         """The two distinct house rooms a door connects (None for exterior or unknown doors)."""
