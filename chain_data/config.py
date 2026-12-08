@@ -24,6 +24,10 @@ from lrl_molmospaces_extensions.configs.policy_configs import NavThenDoorOpening
 from chain_data.policy import ChainNavPolicy, ChainPolicy
 from chain_data.sampler import NavDoorPickTaskSampler, NavDoorPickTaskSamplerConfig
 from chain_data.task import NavDoorPickTask, NavDoorPickTaskConfig
+from chain_data import head_depth
+
+# Head depth is written as lossless 16-bit millimetres (.mkv); see chain_data/head_depth.py.
+head_depth.install()
 
 
 def fixed_base_urdf() -> str:

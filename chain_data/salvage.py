@@ -58,7 +58,8 @@ def segments(dataset: Path, max_approach_error_m: float):
         else:
             h5 = relative_h5(dataset, trial["h5_path"])
             checkpoint = re.search(r"(checkpoint_\d+)\.h5$", h5).group(1)
-            videos = sorted(str(p.relative_to(dataset)) for p in (dataset / h5).parent.glob(f"*_{checkpoint}.mp4"))
+            videos = sorted(str(p.relative_to(dataset)) for p in (dataset / h5).parent.glob(f"*_{checkpoint}.*")
+                            if p.suffix in (".mp4", ".mkv"))
             found.append(dict(
                 template=SEGMENT_TEMPLATE, source_template=DOOR_TEMPLATE,
                 trial_record=str(path.relative_to(dataset)), h5=h5, h5_group="traj_0", videos=videos,

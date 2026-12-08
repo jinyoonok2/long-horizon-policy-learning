@@ -225,7 +225,7 @@ class NavDoorPickTaskSampler(NavToDoorOpeningTaskSampler):
         template = getattr(task_config, "chain_template", None) or DOOR_TEMPLATE
         uses_door = template == DOOR_TEMPLATE
         record = dict(
-            schema_version=2, chain_template=template, template_fallback=getattr(task_config, "template_fallback", None),
+            schema_version=3, head_depth_format="mkv_ffv1_uint16_mm", chain_template=template, template_fallback=getattr(task_config, "template_fallback", None),
             house_index=self.current_house_index, trial=self.trial_index, seed=seed,
             success=bool(success), termination_reason=termination_reason,
             exception_type=type(exception).__name__ if exception is not None else None,

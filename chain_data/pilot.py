@@ -255,7 +255,7 @@ def summary(args):
     rejections = Counter()
     for s in sampling:
         rejections.update(s["rejections"])
-    disk = sum(p.stat().st_size for p in output.rglob("*") if p.suffix in (".h5", ".mp4"))  # frames are mp4
+    disk = sum(p.stat().st_size for p in output.rglob("*") if p.suffix in (".h5", ".mp4", ".mkv"))  # frames: mp4, head depth mkv
     # Done with the pick's hold test passed: counts chains whose final step released the object (before the
     # done-action fix, chain l) and agrees with "successes" after it.
     held = sum((t.get("chain") or {}).get("stage_reached") == "done" and not (t.get("chain") or {}).get("failure_stage")
