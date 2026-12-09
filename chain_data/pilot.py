@@ -32,7 +32,37 @@ guard=$?
 set -e
 if [ "$guard" = 3 ]; then exit 0; fi
 if [ "$guard" != 0 ]; then echo "guard failed with $guard" >&2; exit 1; fi
-exec "$PART_PYTHON" -u -m chain_data.pilot run --plan "$PILOT_RUN/plan.json" --index "$SLURM_ARRAY_TASK_ID"
+# plan houses_per_task K: this task runs plan houses [task*K, task*K + K). One house: as before.
+read -r first count <<<"$("$PART_PYTHON" -c 'import json, os, sys
+p = json.load(open(sys.argv[1])); k = int(p.get("houses_per_task", 1)); t = int(os.environ["SLURM_ARRAY_TASK_ID"])
+print(t * k, min(k, len(p["houses"]) - t * k))' "$PILOT_RUN/plan.json")"
+if [ "$count" = 1 ]; then
+  exec "$PART_PYTHON" -u -m chain_data.pilot run --plan "$PILOT_RUN/plan.json" --index "$first"
+fi
+# Several houses: as many at once as the GPU memory allows (one house peaked under 16 GB on A4000/A16),
+# the rest in turn. Each house writes its own log; GPU memory and use are sampled every 15 s.
+vram=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits -i 0 | head -1)
+together=$(( vram / 15000 ))
+if [ "$together" -lt 1 ]; then together=1; fi
+if [ "$together" -gt "$count" ]; then together=$count; fi
+export PILOT_TOGETHER=$together
+log="$PILOT_RUN/logs/${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}"
+echo "task houses $first..$((first + count - 1)), GPU ${vram} MiB, $together at once"
+nvidia-smi --query-gpu=timestamp,memory.used,utilization.gpu --format=csv,noheader -l 15 > "${log}_gpu.csv" 2>&1 &
+monitor=$!
+status=0
+running=()
+for i in $(seq "$first" $((first + count - 1))); do
+  if [ "${#running[@]}" -ge "$together" ]; then
+    wait "${running[0]}" || status=1
+    running=("${running[@]:1}")
+  fi
+  "$PART_PYTHON" -u -m chain_data.pilot run --plan "$PILOT_RUN/plan.json" --index "$i" > "${log}_i${i}.out" 2>&1 &
+  running+=($!)
+done
+for pid in "${running[@]}"; do wait "$pid" || status=1; done
+kill "$monitor" 2>/dev/null || true
+exit "$status"
 '''
 
 
@@ -149,7 +179,8 @@ def run(args):
     output = Path(plan["output"]) / f"house_{house}"
     output.mkdir(parents=True, exist_ok=True)
     started = time.time()
-    summary = dict(house=house, host=os.uname().nodename, gpu=os.environ.get("CUDA_VISIBLE_DEVICES"))
+    summary = dict(house=house, host=os.uname().nodename, gpu=os.environ.get("CUDA_VISIBLE_DEVICES"),
+                   together=int(os.environ.get("PILOT_TOGETHER", "1")))  # houses sharing the GPU (worker.sh)
     try:
         import torch
 
@@ -210,10 +241,11 @@ def submit_run(name, houses, samples_per_house, seed, overrides, purpose, args, 
                 template_schedule=list(sampler_config.template_schedule),
                 nav_pick_fallback=sampler_config.nav_pick_fallback, output=str(output), split="procthor-10k train",
                 houses=list(houses), samples_per_house=samples_per_house, seed=seed, guard=guard,
-                dependency=dependency, git=git_state())
+                dependency=dependency, houses_per_task=args.houses_per_task, git=git_state())
+    tasks = -(-len(houses) // args.houses_per_task)
     command = ["sbatch", "--parsable", "--account=xna8aw_base", "--partition=gpu", "--gres=gpu:1",
                "--constraint=" + args.constraint, "--cpus-per-task=8", "--mem=" + args.mem, "--time=" + args.time,
-               "--no-requeue", f"--array=0-{len(houses) - 1}%{args.parallel}", "--job-name=chain-pilot",
+               "--no-requeue", f"--array=0-{tasks - 1}%{args.parallel}", "--job-name=chain-pilot",
                f"--export=ALL,PILOT_RUN={run_dir},BASELINE_REPO={ROOT}",
                f"--output={run_dir}/logs/%A_%a.out", f"--error={run_dir}/logs/%A_%a.err", str(run_dir / "worker.sh")]
     if dependency:
@@ -306,6 +338,9 @@ def main():
         q.add_argument("--mem", default="48G")  # peak RSS 35 GB over 1,000+ houses (12/8)
         q.add_argument("--time", default="02:00:00")  # longest house 60 min
         q.add_argument("--parallel", type=int, default=10)
+        # Houses per array task, run at once as far as the GPU memory allows (worker.sh). One house used
+        # ~1.2 of 8 cores and 11 GB RAM (median; wave 2), so one Slurm slot can carry several.
+        q.add_argument("--houses-per-task", type=int, default=1)
         q.add_argument("--submit", action="store_true")
     r = sub.add_parser("run")
     r.add_argument("--plan", type=Path, required=True)
