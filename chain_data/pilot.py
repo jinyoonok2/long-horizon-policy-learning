@@ -309,6 +309,12 @@ def summary(args):
         row["fallback"] += bool(t.get("template_fallback"))
         row["outcome"][outcome(t)] += 1
     report["by_template"] = {k: dict(v, outcome=dict(v["outcome"])) for k, v in by_template.items()}
+    # policy.retry_stages: failed attempts per chain; "recovered" = chains that succeeded after a retry
+    retried = [t for t in trials if any(a.get("retried") for a in (t.get("chain") or {}).get("attempts") or [])]
+    if retried:
+        attempts = [a for t in trials for a in (t.get("chain") or {}).get("attempts") or [] if a.get("retried")]
+        report["retries"] = dict(chains_with_retry=len(retried), recovered=sum(bool(t["success"]) for t in retried),
+                                 retries=dict(Counter(f"{a.get('kind')}:{a.get('reason')}" for a in attempts)))
     print(json.dumps(report, indent=2))
 
 

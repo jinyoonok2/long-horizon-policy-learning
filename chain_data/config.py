@@ -318,6 +318,33 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     # After the drive, turn in place to the sampled yaw (LRL ends facing its target), approach_step_rad per step.
     park_error_turn_tolerance_rad: float = 0.05
     park_error_turn_max_steps: int = 40
+    # Natural-failure recovery (stage 1, 12/9). When the expert itself fails at a handover, it lets go, homes the
+    # arms, backs off and tries again from a shifted pose instead of ending the chain ("recover" stage). The
+    # failed attempt stays in the episode: chain.attempts gives its steps (start, failure, recovery end) so
+    # training can mask it, chain.stage_log every stage entry. Kinds: "door" (navigate to the door, align, open)
+    # and "pick" (navigate to the object, approach, pick). Empty = off (waves 1-8 ran without it).
+    retry_stages: tuple[str, ...] = ()
+    retry_max: int = 2  # retries per kind and chain
+    retry_door_reasons: tuple[str, ...] = ("navigation_failed", "handoff_failed", "opening_planner_failed",
+                                           "door_planning_failed", "door_not_open", "door_timeout")
+    retry_pick_reasons: tuple[str, ...] = ("navigation_failed", "approach_not_reached", "pick_planner_failed",
+                                           "pick_no_trajectory", "pick_expert_error", "object_not_lifted",
+                                           "pick_timeout")
+    # Door retry k parks at offsets[k-1] (forward, lateral; m) from where the first door navigation ended,
+    # facing the handle; the next free and connected one is taken, none -> LRL's own plan again.
+    retry_door_offsets_m: tuple[tuple[float, float], ...] = ((-0.1, 0.15), (-0.1, -0.15), (-0.2, 0.0))
+    # Pick retry k: the sampled approach pose shifted by shifts[k-1] (lateral, back; m, in the pose's own frame),
+    # facing the object (else the sampled heading), kept only if it passes the sampler's checks (base box clear,
+    # turn room, connected); the next one that passes is taken, none -> the sampled pose again. Sideways, not
+    # turned about the object: next to a counter a turn brings the base closer to its front edge (retry check,
+    # house 1185: turns of 0.35 and 0.7 rad all overlapped).
+    retry_pick_shifts_m: tuple[tuple[float, float], ...] = ((0.12, 0.0), (-0.12, 0.0), (0.2, 0.0), (-0.2, 0.0),
+                                                            (0.0, 0.08))
+    recover_release_steps: int = 10  # grippers open, arms held
+    recover_back_m: float = 0.35  # then straight back, heading kept
+    recover_back_step_m: float = 0.03
+    recover_back_clearance_m: float = 0.45  # a back step may not end closer to static geometry than min(this, now)
+    retry_object_drop_m: float = 0.1  # target this far below its start height (fell): no pick retry
 
     def model_post_init(self, __context) -> None:
         if self.policy_cls is None:

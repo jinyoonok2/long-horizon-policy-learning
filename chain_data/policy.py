@@ -7,8 +7,11 @@ front of it, then straight through), A* drives to the pick approach pose chosen 
 a short straight approach removes the planner's grid error, and MolmoSpaces' cuRobo pick
 expert (the one behind MolmoBot's pick data) runs from there.
 
-Phase ids written per step (policy_phase): top-level stages 0-8 (pass_door = 8), door sub-phases
-100 + DoorOpeningPhase, pick sub-phases 200 + PickAndPlacePhase index.
+Phase ids written per step (policy_phase): top-level stages 0-10 (pass_door = 8, park_error = 9,
+recover = 10), door sub-phases 100 + DoorOpeningPhase, pick sub-phases 200 + PickAndPlacePhase index.
+
+With policy.retry_stages a failed door or pick attempt does not end the chain: the robot lets go, homes
+the arms, backs off ("recover") and the expert tries again from a shifted pose (chain.attempts).
 """
 from collections import Counter
 from dataclasses import dataclass
@@ -33,6 +36,12 @@ from lrl_molmospaces_extensions.policy.navigation.door_navigation_policy import 
 log = logging.getLogger(__name__)
 
 ARM_HOME = np.array([0.5, 0.0, 0.0, -2.3, 0.0, -0.5, 0.0])  # RBY1 init arm pose (MolmoSpaces RBY1Config)
+# pick_result entries of one pick attempt: on a retry they move into chain.attempts, the next attempt starts empty.
+PICK_ATTEMPT_KEYS = ("navigation_succeeded", "navigation_end_distance_m", "gpu_free_gb_before_pick",
+                     "gpu_free_gb_at_error", "error_type", "error_message", "plan_batches", "pregrasp_offsets",
+                     "grasp_from_plan", "straight_grasp", "grasp_line_back_to_pregrasp", "vertical_lift",
+                     "grasp_trace", "grasp_trace_error", "gripper_filled", "hold", "lifted_instant", "lifted", "arm",
+                     "lift_state", "lift_state_error")
 
 
 def static_collision_geoms(model) -> np.ndarray:
@@ -345,6 +354,7 @@ class ChainStage(str, Enum):
     DONE = "done"
     PASS_DOOR = "pass_door"  # added after the others so earlier stage ids stay the same
     PARK_ERROR = "park_error"  # perturbed chains: driving to / holding at a wrong parking pose (not to imitate)
+    RECOVER = "recover"  # after a failed attempt (policy.retry_stages): let go, home the arms, back off
 
 
 STAGE_IDS = {stage.value: i for i, stage in enumerate(ChainStage)}
@@ -401,7 +411,15 @@ class ChainNavPolicy(NavDoorAStarSmoothPlannerPolicy):
     turn_guard_start_only: bool = False  # policy.nav_turn_guard_start_only
 
     def build_policy_plan(self, world_waypoints):
-        plan = super().build_policy_plan(world_waypoints)
+        try:
+            plan = super().build_policy_plan(world_waypoints)
+        except (TypeError, ValueError) as exc:
+            # LRL fits a cubic spline (splprep), which needs more than 3 path points: a goal 0.2 m away (retry
+            # check, house 1185) gave a 2-3 point A* path and "m > k must hold". Short paths go straight instead.
+            log.warning("[CHAIN] spline plan failed (%s); straight plan to the goal", exc)
+            plan = self._straight_plan(world_waypoints)
+            if self.turn_guard_log is not None and len(self.turn_guard_log) < 20:
+                self.turn_guard_log.append(dict(straight_plan=f"{type(exc).__name__}: {exc}"[:100], rows=len(plan)))
         if self.turn_clearance is None or len(plan) < 2:
             return plan
         try:
@@ -411,6 +429,21 @@ class ChainNavPolicy(NavDoorAStarSmoothPlannerPolicy):
             if self.turn_guard_log is not None and len(self.turn_guard_log) < 20:
                 self.turn_guard_log.append(dict(error=f"{type(exc).__name__}: {exc}"[:200]))
             return plan
+
+    def _straight_plan(self, world_waypoints) -> np.ndarray:
+        """Rows (x, y, yaw) straight to the path's end with the heading held (holonomic base), at most
+        path_max_inter_waypoint_dist apart, then LRL's final turn to face the target."""
+        points = np.asarray(self.stop_plan(world_waypoints), dtype=float).reshape(-1, 2)
+        start = np.asarray(self.robot_view.base.pose[:2, 3], dtype=float)
+        goal = points[-1]
+        yaw = float(np.asarray(self.robot_view.get_noop_ctrl_dict(["base"])["base"][2]).reshape(-1)[0])
+        count = max(1, int(np.ceil(np.linalg.norm(goal - start) / self.config.policy_config.path_max_inter_waypoint_dist)))
+        rows = [[*(start + (goal - start) * i / count), yaw] for i in range(1, count + 1)]
+        target = np.asarray(self.target_object.position, dtype=float)[:2]
+        final = float(np.arctan2(target[1] - goal[1], target[0] - goal[0]))
+        for theta in self.max_angle_waypoints(np.stack([yaw, final])[:, None]):
+            rows.append([goal[0], goal[1], float(np.asarray(theta).reshape(-1)[0])])
+        return np.array(rows, dtype=float)
 
     def _guard_turns(self, plan: np.ndarray) -> np.ndarray:
         """LRL's plan with the heading held wherever the base has no room to turn (holonomic base).
@@ -1335,6 +1368,14 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.park_errors: list[dict[str, Any]] = []
         self._park: dict[str, Any] | None = None
         self._park_stage = self._choose_park_error_stage()
+        # Natural-failure recovery (policy.retry_stages)
+        self.attempts: list[dict[str, Any]] = []  # failed attempts, in order
+        self.stage_log: list[list] = [[ChainStage.NAVIGATE_DOOR.value, 0]]  # [stage, step] at every stage entry
+        self._recover: dict[str, Any] | None = None
+        self._approach_override: np.ndarray | None = None  # pick retry: approach pose used instead of the sampled one
+        self._door_reference: np.ndarray | None = None  # where the first door navigation ended (x, y, yaw)
+        self._attempt_start = {"door": 0, "pick": None}  # step at which the current attempt of each kind began
+        self._cap_base = {"door": 0, "pick": 0}  # stage_steps at the attempt start: step caps count per attempt
         self._install_nav_turn_guard()
         self._apply_door_tcp_offset()
 
@@ -1419,7 +1460,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                     door_result=self.door_result, door_world=self.door_world, pick_result=self.pick_result,
                     approach_error=self.approach_error, waypoint_timeouts=self.waypoint_timeouts,
                     timeout_record_error=self.timeout_record_error, failure_state=self.failure_state,
-                    door_grasp=self.door_grasp, park_errors=self.park_errors)
+                    door_grasp=self.door_grasp, park_errors=self.park_errors, attempts=self.attempts,
+                    stage_log=self.stage_log)
 
     def get_info(self) -> dict:
         info = super().get_info()
@@ -1438,6 +1480,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self.stage = stage
         self._stage_counter = 0
         self.stage_entry_step[stage.value] = int(self.task.num_steps_taken())
+        self.stage_log.append([stage.value, int(self.task.num_steps_taken())])
         if stage == ChainStage.DONE:
             self._release_experts()
 
@@ -1479,6 +1522,14 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
     def _fail(self, stage: ChainStage, reason: str, **metadata):
         # Stage and reason go to get_info and the chain record, not into the action: the environment
         # converts every action value to float (a string here raised ValueError in pilot 7055439).
+        kind = self._retry_kind(stage, reason)
+        if kind is not None:
+            return self._start_recover(kind, stage, reason, metadata)
+        if self.config.policy_config.retry_stages and self._attempt_kind(stage) is not None:
+            try:  # the last failed attempt, not retried (no retry left, reason not retryable, object fell)
+                self._attempt_record(self._attempt_kind(stage), stage, reason, metadata, retried=False)
+            except Exception as exc:  # the record must not change how the chain ends
+                self.attempts.append(dict(error=f"{type(exc).__name__}: {exc}"[:200]))
         log.warning("[CHAIN] failed in %s: %s", stage.value, reason)
         self.failure_stage, self.failure_reason = stage.value, reason
         try:  # what the robot touches when the chain fails (v9: navigation stuck after the door)
@@ -1518,7 +1569,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self._enter(ChainStage.RETRACT)
         return self._retract_action()
 
-    def _retract_action(self):
+    def _arm_home_step(self) -> tuple[dict, float]:
+        """One step of both arms towards ARM_HOME with the grippers open; returns (action, largest joint error)."""
         policy_config = self.config.policy_config
         action = self.robot_view.get_noop_ctrl_dict()
         error = 0.0
@@ -1529,6 +1581,11 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             step = np.clip(delta, -policy_config.retract_max_step_rad, policy_config.retract_max_step_rad)
             action[f"{side}_arm"] = current + step
             action[f"{side}_gripper"] = -100.0  # open, as the cuRobo experts command it
+        return action, error
+
+    def _retract_action(self):
+        policy_config = self.config.policy_config
+        action, error = self._arm_home_step()
         if error <= policy_config.retract_tolerance_rad or self._stage_counter >= policy_config.retract_max_steps:
             if error > policy_config.retract_tolerance_rad:
                 log.warning("[CHAIN] retract timed out with %.3f rad left; continuing", error)
@@ -1628,7 +1685,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         thin = int(np.argmin(size[:2]))
         normal = np.zeros(2)
         normal[thin] = 1.0
-        approach = getattr(self.config.task_config, "pick_approach_pose", None)
+        approach = self._approach_pose()
         if self.config.policy_config.pass_door_toward_pick and approach is not None:
             if np.dot(np.asarray(approach, dtype=float)[:2] - center[:2], normal) < 0:
                 normal = -normal
@@ -1775,10 +1832,12 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
 
     def _start_object_navigation(self) -> None:
         task_config = self.config.task_config
-        approach = np.asarray(task_config.pick_approach_pose, dtype=float)
+        approach = np.asarray(self._approach_pose(), dtype=float)
         obj_position = np.asarray(task_config.pickup_obj_start_pose[:3], dtype=float)
         target = PickNavTarget(name=task_config.pickup_obj_name, position=obj_position)
         self.task.nav_objs = [[target] for _ in self.task.env.mj_datas]
+        if self._attempt_start["pick"] is None:
+            self._attempt_start["pick"] = int(self.task.num_steps_taken())
         self.nav_policy.reset()
         self._prepare_navigation_grid()
         z = float(self.robot_view.base.pose[2, 3])
@@ -1839,8 +1898,14 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         r, c = planner.discretize_location(np.array([xy[0], xy[1], z]))
         return bool(0 <= r < grid.shape[0] and 0 <= c < grid.shape[1] and grid[r, c])
 
+    def _approach_pose(self):
+        """Sampled pick approach pose (x, y, yaw), or the shifted one of a pick retry."""
+        if getattr(self, "_approach_override", None) is not None:
+            return self._approach_override
+        return getattr(self.config.task_config, "pick_approach_pose", None)
+
     def _approach_error(self) -> tuple[float, float]:
-        approach = np.asarray(self.config.task_config.pick_approach_pose, dtype=float)
+        approach = np.asarray(self._approach_pose(), dtype=float)
         xy, yaw = self._base_xy_yaw()
         return float(np.linalg.norm(approach[:2] - xy)), abs(self._normalize_angle(approach[2] - yaw))
 
@@ -1872,7 +1937,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                                   approach_yaw_error=yaw_error)
             self._enter(ChainStage.PICK)
             return self.robot_view.get_noop_ctrl_dict()
-        approach = np.asarray(self.config.task_config.pick_approach_pose, dtype=float)
+        approach = np.asarray(self._approach_pose(), dtype=float)
         xy, yaw = self._base_xy_yaw()
         delta = approach[:2] - xy
         norm = float(np.linalg.norm(delta))
@@ -2237,6 +2302,258 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         self._enter(ChainStage.PICK)
         return self.robot_view.get_noop_ctrl_dict()
 
+    # ---- natural-failure recovery (policy.retry_stages) -----------------------------------------------
+    @staticmethod
+    def _attempt_kind(stage: ChainStage) -> str | None:
+        if stage in (ChainStage.NAVIGATE_DOOR, ChainStage.FINAL_ALIGN, ChainStage.DOOR_OPENING):
+            return "door"
+        if stage in (ChainStage.NAVIGATE_OBJECT, ChainStage.APPROACH, ChainStage.PICK):
+            return "pick"
+        return None
+
+    def _retry_kind(self, stage: ChainStage, reason: str) -> str | None:
+        """"door" or "pick" if this failure is retried (policy.retry_stages), else None."""
+        cfg = self.config.policy_config
+        kind = self._attempt_kind(stage)
+        if not cfg.retry_stages or kind not in cfg.retry_stages:
+            return None
+        if reason not in (cfg.retry_door_reasons if kind == "door" else cfg.retry_pick_reasons):
+            return None
+        if sum(a.get("kind") == kind and a.get("retried") for a in self.attempts) >= cfg.retry_max:
+            return None
+        if kind == "pick" and self._object_fell():
+            return None
+        return kind
+
+    def _object_fell(self) -> bool:
+        try:
+            return self._object_rise() < -self.config.policy_config.retry_object_drop_m
+        except Exception:  # no target object (door-only setups): nothing to drop
+            return False
+
+    def _attempt_record(self, kind: str, stage: ChainStage, reason: str, metadata: dict, retried: bool) -> dict:
+        xy, yaw = self._base_xy_yaw()
+        attempt = dict(kind=kind, index=1 + sum(a.get("kind") == kind for a in self.attempts),
+                       start_step=self._attempt_start.get(kind) or 0, fail_step=int(self.task.num_steps_taken()),
+                       stage=stage.value, reason=reason, retried=retried,
+                       base_xy_yaw=[round(float(xy[0]), 3), round(float(xy[1]), 3), round(float(yaw), 3)])
+        attempt.update({k: (round(float(v), 4) if isinstance(v, (float, np.floating)) else v)
+                        for k, v in metadata.items() if v is None or np.isscalar(v)})
+        try:
+            attempt["contacts"] = self._robot_contacts()
+        except Exception as exc:  # diagnostics only
+            attempt["contacts_error"] = f"{type(exc).__name__}: {exc}"[:200]
+        if kind == "door":
+            attempt["door_result"] = dict(self.door_result)
+            try:
+                attempt["open_fraction"] = round(float(self.task.get_door_open_percentage()), 3)
+            except Exception:
+                pass
+        else:
+            attempt["approach_pose"] = [round(float(v), 3) for v in np.asarray(self._approach_pose(), dtype=float)]
+            try:
+                attempt["object_rise_m"] = self._object_rise()
+            except Exception:
+                pass
+            if retried:  # the next attempt records its own; the last attempt's stay in pick_result
+                attempt["pick_result"] = {k: self.pick_result.pop(k) for k in PICK_ATTEMPT_KEYS if k in self.pick_result}
+        self.attempts.append(attempt)
+        return attempt
+
+    def _start_recover(self, kind: str, stage: ChainStage, reason: str, metadata: dict):
+        """A failed door or pick attempt: let go, home the arms, back off, then try again (_restart_attempt)."""
+        log.warning("[CHAIN] %s attempt failed in %s: %s; recovering for a retry", kind, stage.value, reason)
+        attempt = self._attempt_record(kind, stage, reason, metadata, retried=True)
+        if kind == "door":
+            if self._door_reference is None:  # the first door navigation's end, before the planner is reset
+                self._door_reference = self._door_parking_pose()
+        else:
+            if self._pick_policy is not None:
+                self._pick_arm_side = getattr(self._pick_policy, "arm_side", None)
+            self._pick_policy = None
+            self._pick_gripper_command = None
+            self._pick_hold_targets = {}
+        self._release_experts()  # drops the door expert; the pick expert was dropped above
+        self._recover = dict(kind=kind, phase="release", steps=0, counter=0, attempt=attempt)
+        self._enter(ChainStage.RECOVER)
+        return self._recover_action()
+
+    def _open_grippers(self, action: dict) -> dict:
+        for side in ("left", "right"):
+            action[f"{side}_gripper"] = -100.0  # open, as the cuRobo experts command it
+        return action
+
+    def _recover_action(self):
+        cfg = self.config.policy_config
+        rec = self._recover
+        rec["steps"] += 1
+        if rec["phase"] == "release":  # let go of the handle or object first, arms where they are
+            if rec["steps"] <= cfg.recover_release_steps:
+                return self._open_grippers(self.robot_view.get_noop_ctrl_dict())
+            rec["phase"] = "retract"
+        if rec["phase"] == "retract":
+            action, error = self._arm_home_step()
+            if error > cfg.retract_tolerance_rad and rec["counter"] < cfg.retract_max_steps:
+                rec["counter"] += 1
+                return action
+            rec["attempt"]["recover_arm_error_rad"] = round(error, 3)
+            xy, yaw = self._base_xy_yaw()
+            rec.update(phase="back", origin=np.asarray(xy, dtype=float).copy(), yaw=float(yaw), moved=0.0)
+        if rec["phase"] == "back":
+            action = self._back_step(rec)
+            if action is not None:
+                return action
+        return self._restart_attempt(rec)
+
+    def _back_step(self, rec: dict) -> dict | None:
+        """Straight back (heading kept) up to recover_back_m; None when done or the next step nears static geometry."""
+        cfg = self.config.policy_config
+        remaining = cfg.recover_back_m - rec["moved"]
+        if remaining <= 1e-6:
+            return None
+        heading = np.array([np.cos(rec["yaw"]), np.sin(rec["yaw"])])
+        step = min(cfg.recover_back_step_m, remaining)
+        here = rec["origin"] - rec["moved"] * heading
+        target = rec["origin"] - (rec["moved"] + step) * heading
+        now, after = self._static_clearance_at(here), self._static_clearance_at(target)
+        if after < min(now, cfg.recover_back_clearance_m) - 1e-3:
+            rec["attempt"]["recover_back_blocked"] = dict(clearance_m=round(now, 3), next_m=round(after, 3))
+            return None
+        rec["moved"] += step
+        rec["attempt"]["recover_back_m"] = round(rec["moved"], 3)
+        action = self._open_grippers(self.robot_view.get_noop_ctrl_dict())
+        # Same command as the approach: x, y targets in the world, yaw target continuous with the joint value.
+        yaw_joint = float(np.asarray(self.robot_view.get_move_group("base").joint_pos, dtype=float)[2])
+        action["base"] = np.array([target[0], target[1], yaw_joint])
+        return action
+
+    def _static_clearance_at(self, xy) -> float:
+        cfg = self.config.policy_config
+        model, data = self.task.env.current_model, self.task.env.current_data
+        if getattr(self, "_static_geoms_model", None) is not model:
+            self._static_geoms, self._static_geoms_model = static_collision_geoms(model), model
+        return static_clearance(model, data, self._static_geoms, xy, float(self.robot_view.base.pose[2, 3]),
+                                cfg.base_obstacle_top_m, cfg.base_obstacle_min_height_m)
+
+    def _restart_attempt(self, rec: dict):
+        kind, attempt = rec["kind"], rec["attempt"]
+        step = int(self.task.num_steps_taken())
+        attempt["recover_end_step"] = step
+        self._recover = None
+        self._attempt_start[kind] = step
+        if kind == "door":
+            goal = self._door_retry_goal(attempt)
+            self._cap_base["door"] = self.stage_steps.get(ChainStage.DOOR_OPENING.value, 0)
+            # LRL's composite policy from its start: navigate (to the shifted pose), align, a new door expert.
+            self.current_phase = NavThenDoorOpeningPhase.NAVIGATE
+            self.navigation_succeeded = None
+            self.final_align_steps = 0
+            self._opening_policy = None
+            self.nav_policy.reset()
+            self.nav_policy.goal_override = goal
+            self._enter(ChainStage.NAVIGATE_DOOR)
+            return self.robot_view.get_noop_ctrl_dict()
+        if self._object_fell():  # released it and it fell off its support: nothing left to retry
+            return self._fail(ChainStage.PICK, "object_fell_after_release")
+        self._cap_base["pick"] = self.stage_steps.get(ChainStage.PICK.value, 0)
+        self._approach_override = self._pick_retry_pose(attempt)
+        self._start_object_navigation()
+        return self._object_navigation_action()
+
+    def _used_retry_shifts(self, kind: str, key: str) -> list:
+        """Shifts earlier retries of this kind already used: a retry never repeats a failed pose."""
+        return [a["retry_goal"].get(key) for a in self.attempts
+                if a.get("kind") == kind and isinstance(a.get("retry_goal"), dict)]
+
+    def _door_retry_goal(self, attempt: dict):
+        """Shifted parking pose for door retry k (policy.retry_door_offsets_m), facing the handle; None = LRL's plan."""
+        cfg = self.config.policy_config
+        reference, offsets = self._door_reference, cfg.retry_door_offsets_m
+        if reference is None or not offsets:
+            attempt["retry_goal"] = "lrl_plan"
+            return None
+        z = float(self.robot_view.base.pose[2, 3])
+        handle = self._handle_position()
+        far = None if handle is None else float(np.linalg.norm(np.asarray(handle)[:2] - reference[:2]))
+        if far is not None and far > cfg.handoff_after_nav_failure_max_distance_to_handle_m:
+            # The first navigation stopped where no handoff is possible (retry check: 3.4 m from the handle,
+            # final align timed out): shifts around that spot do not help, LRL plans again from scratch.
+            attempt["retry_goal"] = dict(pose="lrl_plan", reference_to_handle_m=round(far, 3))
+            return None
+        c, s = np.cos(reference[2]), np.sin(reference[2])
+        first = (attempt["index"] - 1) % len(offsets)
+        used = self._used_retry_shifts("door", "offset_m")
+        for j in range(len(offsets)):
+            forward, lateral = (float(v) for v in offsets[(first + j) % len(offsets)])
+            if [forward, lateral] in used:
+                continue
+            xy = reference[:2] + np.array([c * forward - s * lateral, s * forward + c * lateral])
+            if not self._grid_free(xy, z) or not self._grid_connected(xy, z):
+                continue
+            yaw = float(reference[2]) if handle is None else float(np.arctan2(handle[1] - xy[1], handle[0] - xy[0]))
+            attempt["retry_goal"] = dict(offset_m=[forward, lateral],
+                                         pose=[round(float(xy[0]), 3), round(float(xy[1]), 3), round(yaw, 3)])
+            return np.array([xy[0], xy[1], z]), np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
+        attempt["retry_goal"] = "lrl_plan (no free shifted pose)"
+        return None
+
+    def _pick_retry_pose(self, attempt: dict) -> np.ndarray | None:
+        """Approach pose for pick retry k: the sampled one shifted sideways or back (policy.retry_pick_shifts_m),
+        facing the object or with the sampled heading, kept only if it passes the sampler's checks (base box
+        clear of static geometry, room to turn at the pre-approach point, connected). None = the sampled pose."""
+        cfg = self.config.policy_config
+        task_config = self.config.task_config
+        sampled = np.asarray(task_config.pick_approach_pose, dtype=float)
+        shifts = cfg.retry_pick_shifts_m
+        if not shifts:
+            attempt["retry_goal"] = "sampled"
+            return None
+        env = self.task.env
+        obj = env.object_managers[env.current_batch_index].get_object_by_name(task_config.pickup_obj_name)
+        target = np.asarray(obj.position, dtype=float)[:2]
+        z = float(self.robot_view.base.pose[2, 3])
+        model, data = env.current_model, env.current_data
+        if getattr(self, "_static_geoms_model", None) is not model:
+            self._static_geoms, self._static_geoms_model = static_collision_geoms(model), model
+        self._prepare_navigation_grid()
+        margin = float(getattr(self.config.task_sampler_config, "pick_approach_base_margin_m", 0.03))
+        forward = np.array([np.cos(sampled[2]), np.sin(sampled[2])])
+        left = np.array([-forward[1], forward[0]])
+        first = (attempt["index"] - 1) % len(shifts)
+        used = self._used_retry_shifts("pick", "shift_m")
+        tried = []
+        for j in range(len(shifts)):
+            lateral, back = (float(v) for v in shifts[(first + j) % len(shifts)])
+            if [lateral, back] in used:
+                continue
+            xy = sampled[:2] + lateral * left - back * forward
+            facing = float(np.arctan2(target[1] - xy[1], target[0] - xy[0]))
+            for yaw in (facing, float(sampled[2])):
+                pose = np.eye(4)
+                pose[:3, 3] = [xy[0], xy[1], z]
+                pose[:2, :2] = [[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]]
+                _, stats = base_slab_cuboids(model, data, pose, self._static_geoms, cfg.base_obstacle_radius_m,
+                                             cfg.base_obstacle_top_m, cfg.base_obstacle_min_height_m, 0,
+                                             margin=margin, from_floor=cfg.pick_base_obstacle_from_floor)
+                if stats["dropped_overlap"]:
+                    tried.append([lateral, back, round(yaw, 3), "base_overlap"])
+                    continue
+                approach = np.array([xy[0], xy[1], yaw])
+                offset, _ = turn_point_offset(model, data, self._static_geoms, approach, z, cfg.pre_approach_offsets_m,
+                                              cfg)
+                if offset is None:
+                    tried.append([lateral, back, round(yaw, 3), "no_turn_room"])
+                    continue
+                pre = xy - offset * np.array([np.cos(yaw), np.sin(yaw)])
+                if not self._grid_free(pre, z) or not self._grid_connected(pre, z):
+                    tried.append([lateral, back, round(yaw, 3), "not_connected"])
+                    continue
+                attempt["retry_goal"] = dict(shift_m=[lateral, back], pose=[round(float(v), 3) for v in approach],
+                                             facing=yaw == facing, tried=tried)
+                return approach
+        attempt["retry_goal"] = dict(pose="sampled", tried=tried)
+        return None
+
     # ---- main ---------------------------------------------------------------------------
     def get_action(self, observation):
         action = self._stage_action(observation)
@@ -2265,7 +2582,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             elif self._start_park_error("door", reference, float(self.robot_view.base.pose[2, 3])):
                 return self._park_error_action()
         if self.stage in (ChainStage.NAVIGATE_DOOR, ChainStage.FINAL_ALIGN, ChainStage.DOOR_OPENING):
-            door_steps = self.stage_steps.get(ChainStage.DOOR_OPENING.value, 0)
+            door_steps = self.stage_steps.get(ChainStage.DOOR_OPENING.value, 0) - self._cap_base["door"]
             if door_steps > self.config.policy_config.door_max_steps:
                 # The door expert can loop in recovery until the horizon (2382 steps in pilot 7055439);
                 # successful door stages there took at most 463 steps.
@@ -2286,10 +2603,15 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
                 self._door_phases_checked = True
             if self.current_phase == NavThenDoorOpeningPhase.DONE:
                 return self._after_door(action)
-            self.stage = self._door_stage()
+            stage = self._door_stage()
+            if stage != self.stage:
+                self.stage_log.append([stage.value, int(self.task.num_steps_taken())])
+            self.stage = stage
             return action
         if self.stage == ChainStage.RETRACT:
             return self._retract_action()
+        if self.stage == ChainStage.RECOVER:
+            return self._recover_action()
         if self.stage == ChainStage.PASS_DOOR:
             try:
                 return self._door_pass_action()
@@ -2303,7 +2625,8 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         if self.stage == ChainStage.APPROACH:
             return self._approach_action()
         if self.stage == ChainStage.PICK:
-            if self.stage_steps.get(ChainStage.PICK.value, 0) > self.config.policy_config.pick_max_steps:
+            pick_steps = self.stage_steps.get(ChainStage.PICK.value, 0) - self._cap_base["pick"]
+            if pick_steps > self.config.policy_config.pick_max_steps:
                 return self._fail(ChainStage.PICK, "pick_timeout")
             return self._pick_action(observation)
         return self._done_action()
