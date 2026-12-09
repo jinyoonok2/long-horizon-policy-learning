@@ -2111,6 +2111,19 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
         return (str(self.task.env.current_model_path), task_config.door_body_name, task_config.pickup_obj_name,
                 tuple(np.round(np.asarray(task_config.pick_approach_pose, dtype=float), 3)))
 
+    def _door_parking_pose(self) -> np.ndarray | None:
+        """Where LRL's door navigation stops: the last row (x, y, yaw) of its plan, the point on the A* path
+        path_min_dist_to_target_center from the door, facing it (turn guard applied).
+
+        Not target_pos_quat: that is only the free boundary point sampled next to the door, which A* never
+        reaches (stop_plan cuts the path earlier). Smoke 7130449: in house 1185 it lay on the wall line beside
+        the doorway, so every wrong pose behind it was inside the wall; both door chains skipped the error.
+        """
+        plan = self.nav_policy.nav_plan
+        if plan is None or len(plan) == 0:
+            return None
+        return np.asarray(plan[-1], dtype=float).reshape(-1)[:3]
+
     def _start_park_error(self, stage: str, reference: np.ndarray, z: float) -> bool:
         """Drive to a wrong pose near `reference` (x, y, yaw) first. False (recorded) if none is free and reachable."""
         cfg = self.config.policy_config
@@ -2155,9 +2168,31 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             xy, yaw = self._base_xy_yaw()
             park["record"].update(reached_step=int(self.task.num_steps_taken()),
                                   navigation_success=bool(nav_action.get("navigation_success", False)),
-                                  end_error_to_goal_m=round(float(np.linalg.norm(park["goal"][:2] - xy)), 3),
-                                  end_offset_from_reference_m=round(float(np.linalg.norm(
-                                      np.asarray(park["record"]["reference"][:2]) - xy)), 3))
+                                  end_error_to_goal_m=round(float(np.linalg.norm(park["goal"][:2] - xy)), 3))
+            # LRL's plan ends facing the navigation target, not the goal yaw (smoke 7130449: 3 of 4 wrong
+            # poses 0.7-0.9 rad off the sampled yaw): turn in place to it where the base has room.
+            park["phase"], park["turn"] = "turn", 0
+            if self.nav_policy.turn_clearance is not None:
+                clearance = float(self.nav_policy.turn_clearance(xy))
+                park["record"]["turn_clearance_m"] = round(clearance, 3)
+                if clearance < self.nav_policy.turn_clearance_m:
+                    park["phase"] = "settled"
+        if park["phase"] == "turn":
+            xy, yaw = self._base_xy_yaw()
+            error = self._normalize_angle(park["goal"][2] - yaw)
+            if abs(error) > cfg.park_error_turn_tolerance_rad and park["turn"] < cfg.park_error_turn_max_steps:
+                park["turn"] += 1
+                # Same command as the approach: keep the yaw joint target continuous with its current value.
+                yaw_joint = float(np.asarray(self.robot_view.get_move_group("base").joint_pos, dtype=float)[2])
+                step = float(np.clip(error, -cfg.approach_step_rad, cfg.approach_step_rad))
+                return {"base": np.array([xy[0], xy[1], yaw_joint + step])}
+            park["phase"] = "settled"
+        if park["phase"] == "settled":
+            xy, yaw = self._base_xy_yaw()
+            reference = np.asarray(park["record"]["reference"], dtype=float)
+            park["record"].update(turn_steps=park["turn"],
+                                  end_offset_from_reference_m=round(float(np.linalg.norm(reference[:2] - xy)), 3),
+                                  end_yaw_offset_rad=round(float(self._normalize_angle(yaw - reference[2])), 3))
             park["phase"] = "hold"
         if park["hold"] < cfg.park_error_hold_steps:
             park["hold"] += 1
@@ -2223,13 +2258,12 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             return self._park_error_action()
         if (self.stage == ChainStage.NAVIGATE_DOOR and self._park_stage == "door" and not self.park_errors
                 and self.current_phase == NavThenDoorOpeningPhase.NAVIGATE):
-            target = self.nav_policy.target_pos_quat  # LRL's sampled door parking pose (pos, wxyz quat)
-            if target is not None:
-                pos, quat = np.asarray(target[0], dtype=float), np.asarray(target[1], dtype=float)
-                yaw = 2.0 * float(np.arctan2(quat[3], quat[0]))
-                if self._start_park_error("door", np.array([pos[0], pos[1], yaw]),
-                                          float(self.robot_view.base.pose[2, 3])):
-                    return self._park_error_action()
+            reference = self._door_parking_pose()
+            if reference is None:
+                self.park_errors.append(dict(stage="door", start_step=int(self.task.num_steps_taken()),
+                                             skipped="no door navigation plan"))
+            elif self._start_park_error("door", reference, float(self.robot_view.base.pose[2, 3])):
+                return self._park_error_action()
         if self.stage in (ChainStage.NAVIGATE_DOOR, ChainStage.FINAL_ALIGN, ChainStage.DOOR_OPENING):
             door_steps = self.stage_steps.get(ChainStage.DOOR_OPENING.value, 0)
             if door_steps > self.config.policy_config.door_max_steps:

@@ -315,6 +315,9 @@ class ChainPolicyConfig(NavThenDoorOpeningPolicyConfig):
     park_error_yaw_rad: tuple[float, float] = (0.3, 0.7)
     park_error_hold_steps: int = 10
     park_error_max_steps: int = 400
+    # After the drive, turn in place to the sampled yaw (LRL ends facing its target), approach_step_rad per step.
+    park_error_turn_tolerance_rad: float = 0.05
+    park_error_turn_max_steps: int = 40
 
     def model_post_init(self, __context) -> None:
         if self.policy_cls is None:
