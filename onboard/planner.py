@@ -3,7 +3,8 @@
 The path is cut into sub-goals about 1.5 m apart; NavDP drives to each sub-goal from RGB-D (local policy), so
 obstacles missing from the map (moved furniture, closed doors, map errors) are its job. Obstacles are inflated
 by the robot's disc radius (0.35 m, as the chain expert's A*). Same A* and path simplification as MolmoSpaces /
-LRL (`molmo_spaces.utils.distance_transform_utils`), on 5 cm cells.
+LRL (`molmo_spaces.utils.distance_transform_utils`), on 5 cm cells. Obstacles the robot runs into can be added
+to its map (`add_obstacles`), so the next plan goes around them.
 
     planner = SetupMapPlanner(setup_map.load(house), level="base", seed=house)
     path = planner.plan(start_xy, goal_xy); goals = subgoals(path)
@@ -19,19 +20,90 @@ SUBGOAL_SPACING_M = 1.5
 MAX_SNAP_M = 1.0
 
 
+DOOR_BAND_M = 0.15  # half thickness of the wall band searched for a doorway's ends
+MAX_DOOR_HALF_WIDTH_M = 1.5
+
+
 class SetupMapPlanner:
     def __init__(self, setup: dict, level: str = "base", seed: int = 0, robot_radius_m: float = ROBOT_RADIUS_M):
-        import cv2
         from molmo_spaces.utils import distance_transform_utils as dtu
         self.setup, self.level, self.seed = setup, level, seed
         self.cell = setup["cell_m"]
+        self.robot_radius_m = robot_radius_m
+        self._dtu = dtu
         self.occupied = sm.degrade(setup["occupied"], level, seed)
-        r = int(np.ceil(robot_radius_m / self.cell))
+        self.added_cells = 0
+        self._spans = {}
+        self._rebuild()
+
+    def _rebuild(self):
+        """Free space, distance fields and the A* graph from `self.occupied` (again after `add_obstacles`)."""
+        import cv2
+        r = int(np.ceil(self.robot_radius_m / self.cell))
         disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
         self.free = ~cv2.dilate(self.occupied.astype(np.uint8), disc).astype(bool)
-        self.dt = dtu.make_distance_transform(self.free, self.cell)
-        self.graph = dtu.make_grid_graph(self.free, self.dt, weight_exp=2)
-        self._dtu = dtu
+        self.dt = self._dtu.make_distance_transform(self.free, self.cell)
+        self.graph = self._dtu.make_grid_graph(self.free, self.dt, weight_exp=2)
+        # Distance from each cell to the nearest mapped obstacle (not inflated), for the turn guard.
+        self.clear = cv2.distanceTransform((~self.occupied).astype(np.uint8), cv2.DIST_L2, 5) * self.cell
+
+    def clearance(self, xy) -> float:
+        """Metres from a world point to the nearest obstacle in the robot's map (0 outside the map)."""
+        r, c = sm.world_to_cell(self.setup, xy)[0]
+        if not (0 <= r < self.clear.shape[0] and 0 <= c < self.clear.shape[1]):
+            return 0.0
+        return float(self.clear[r, c])
+
+    def escape_direction(self, xy) -> np.ndarray | None:
+        """Unit world direction in which the clearance grows fastest (away from the nearest obstacle), or None."""
+        r, c = sm.world_to_cell(self.setup, xy)[0]
+        h, w = self.clear.shape
+        if not (2 <= r < h - 2 and 2 <= c < w - 2):
+            return None
+        grad_rc = np.array([self.clear[r + 2, c] - self.clear[r - 2, c], self.clear[r, c + 2] - self.clear[r, c - 2]])
+        if np.linalg.norm(grad_rc) < 1e-6:
+            return None
+        ahead = sm.cell_to_world(self.setup, np.array([[r, c], [r + grad_rc[0], c + grad_rc[1]]], float))
+        d = ahead[1] - ahead[0]
+        return d / (np.linalg.norm(d) + 1e-9)
+
+    def add_obstacles(self, xy) -> int:
+        """Mark world points (N, 2) that the robot saw blocking its way as occupied and rebuild the planner.
+        Returns the number of newly occupied cells."""
+        rc = sm.world_to_cell(self.setup, np.asarray(xy, float).reshape(-1, 2))
+        h, w = self.occupied.shape
+        rc = rc[(rc[:, 0] >= 0) & (rc[:, 0] < h) & (rc[:, 1] >= 0) & (rc[:, 1] < w)]
+        new = int((~self.occupied[rc[:, 0], rc[:, 1]]).sum()) if len(rc) else 0
+        if new:
+            self.occupied[rc[:, 0], rc[:, 1]] = True
+            self.added_cells += new
+            self._rebuild()
+        return new
+
+    def doorway_span(self, index: int, door: dict) -> tuple[float, float]:
+        """How far the opening of a doorway reaches from its centre along the wall, (minus side, plus side) in
+        metres along the tangent (-normal_y, normal_x): first mapped obstacle within ±DOOR_BAND_M of the wall line.
+        Double doors in ProcTHOR are about 2 m wide, so a fixed radius around the centre misses their crossings."""
+        if index in self._spans:
+            return self._spans[index]
+        centre = self.doorway_centre(door)
+        normal = np.asarray(door.get("normal") or (1.0, 0.0), dtype=float)
+        tangent = np.array([-normal[1], normal[0]])
+        band = np.arange(-DOOR_BAND_M, DOOR_BAND_M + 1e-9, self.cell)
+        extent = []
+        for sign in (-1.0, 1.0):
+            reach = MAX_DOOR_HALF_WIDTH_M
+            for s in np.arange(self.cell, MAX_DOOR_HALF_WIDTH_M, self.cell):
+                pts = centre + sign * s * tangent + band[:, None] * normal
+                rc = sm.world_to_cell(self.setup, pts)
+                inside = (rc[:, 0] >= 0) & (rc[:, 0] < self.occupied.shape[0]) & (rc[:, 1] >= 0) & \
+                         (rc[:, 1] < self.occupied.shape[1])
+                if not inside.all() or self.occupied[rc[:, 0], rc[:, 1]].any():
+                    reach = s
+                    break
+            extent.append(float(reach))
+        self._spans[index] = (extent[0], extent[1])
+        return self._spans[index]
 
     def snap(self, xy):
         """Nearest free cell (row, col) within MAX_SNAP_M of a world point, or None."""

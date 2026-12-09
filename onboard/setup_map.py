@@ -233,7 +233,11 @@ def cell_to_world(setup: dict, rc) -> np.ndarray:
 
 
 def degrade(occupied: np.ndarray, level: str, seed: int) -> np.ndarray:
-    """SLAM-level version of a raw occupancy grid (True = occupied), deterministic in (level, seed)."""
+    """SLAM-level version of a raw occupancy grid (True = occupied), deterministic in (level, seed).
+
+    Thin structures (walls are one 5 cm cell here) are not shrunk: erosion deletes a whole wall segment inside a
+    shrink patch, and A* could then plan through the wall. A SLAM map shifts a wall's boundary; it keeps the
+    wall (12/9, after the onboard smoke 7131139)."""
     import cv2
     k = LEVELS[level]
     if k == 0:
@@ -246,7 +250,9 @@ def degrade(occupied: np.ndarray, level: str, seed: int) -> np.ndarray:
     field = cv2.GaussianBlur(rng.standard_normal(occ.shape).astype(np.float32), (0, 0), sigma)
     field /= field.std() + 1e-9
     grown, shrunk = cv2.dilate(occ, kernel), cv2.erode(occ, kernel)
-    out = np.where(field > 1.0, grown, np.where(field < -1.0, shrunk, occ)).astype(bool)
+    thin = occ.astype(bool) & ~cv2.dilate(shrunk, kernel).astype(bool)  # what an opening removes
+    out = np.where(field > 1.0, grown.astype(bool),
+                   np.where(field < -1.0, shrunk.astype(bool) | thin, occ.astype(bool)))
     boundary = out & ~cv2.erode(out.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     out[boundary & (rng.random(out.shape) < MISSED_BOUNDARY_FRACTION * k)] = False
     near = cv2.dilate(out.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool) & ~out

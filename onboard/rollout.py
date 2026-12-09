@@ -288,7 +288,10 @@ def cpu_check(args):
 
     opengl_rendering.MjOpenGLRenderer.__init__ = cpu_init
     output = Path(args.output)
-    config = runtime_config(make_config([args.house], 1, output, overrides=args.set), molmobot=False)
+    # GPU runs sample with config seed = plan seed + house (run_house); the same here draws the same first task.
+    task_seed = args.house if args.task_seed is None else args.task_seed
+    config = runtime_config(make_config([args.house], 1, output, seed=task_seed, overrides=args.set),
+                            molmobot=False)
     sampler = config.task_sampler_config.task_sampler_class(config)
     np.random.seed(args.seed)
     task = sampler.sample_task(house_index=args.house)
@@ -308,7 +311,9 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("cpu")
     c.add_argument("--house", type=int, required=True)
-    c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--seed", type=int, default=0, help="episode seed (map noise, sensors)")
+    c.add_argument("--task-seed", type=int, default=None,
+                   help="sampler config seed; default the house, as a GPU run with plan seed 0")
     c.add_argument("--level", default="O1", choices=("R", "O1", "O2"))
     c.add_argument("--localization", default="base")
     c.add_argument("--map-level", default="base")

@@ -10,7 +10,9 @@ joint deltas and grippers absolute, as MolmoBot's command modes.
 
 - Navigate: release, arms home, A* on the setup map from the pose estimate, sub-goal follower that stops for
   obstacles in head depth. A doorway with a leaf (state unknown in the map) is crossed straight along its normal:
-  stop 0.8 m before it, look whether it is passable, then drive through. NavDP replaces the follower once trained.
+  stop 0.8 m before the crossing, look whether it is passable, then drive through. Turns in place only with room
+  to turn; obstacles it runs into go into its map; no progress -> `stuck`. NavDP replaces the follower once
+  trained.
 - Approach: find the target with a pointer, place it in 3D with head depth, drive to the standing pose measured
   at the chain hand-overs (`prepared/approach/geometry.json`), re-measuring while the target is in view.
 - MolmoBotSkill: pretrained MolmoBot with its own prompts ("Pull the door open" / "Push the door open" with our
@@ -100,9 +102,24 @@ class Homing:
 class Navigate:
     """Drive to the current goal (a map point from the runtime's memory) along A* sub-goals.
 
-    status: arrived, door_closed (index into the planner's leafed doorways, else None), blocked_steps, no_path."""
+    Leafed doorways: a path crosses one where it passes the doorway's wall line between the opening's ends
+    (`planner.doorway_span`; double doors are about 2 m wide). The robot stops `PRE_M` before the crossing, faces
+    it, and looks whether it is passable. Turning in place needs `TURN_CLEARANCE_M` from mapped obstacles (the base
+    box corners reach 0.47 m); closer, the robot first moves away from the nearest obstacle, then drives without
+    turning (the base is holonomic). Blocked by something in head depth: inside a doorway's opening it is a
+    closed door; elsewhere it goes into the map and the robot replans around it. No progress while driving, or
+    too many replans: `stuck`, and the supervisor recovers (back off, arms home) and navigates again.
 
-    CROSS_NEAR_M, PRE_M, POST_M, ARRIVE_M = 0.45, 0.8, 0.9, 0.25
+    status: arrived, door_closed (index into the planner's leafed doorways, else None), blocked_steps, no_path,
+    replans, stuck, escapes, obstacles_added."""
+
+    PRE_M, POST_M, ARRIVE_M = 0.8, 0.9, 0.25
+    EDGE_MARGIN_M = 0.45  # cross at least this far inside the opening's ends
+    TURN_CLEARANCE_M = 0.5
+    ESCAPE_STEPS = 15
+    BLOCKED_STEPS_PER_REPLAN, MAX_REPLANS = 20, 3
+    STUCK_WINDOW, STUCK_MOVE_M, STUCK_TURN_RAD = 40, 0.03, 0.03
+    DOOR_BAND_M, MIN_HITS = 0.25, 30
 
     def __init__(self, planner, body, goal_fn, *, obstacle_m: float = 0.45, spacing_m: float = 0.75):
         self.planner, self.body, self.goal_fn = planner, body, goal_fn
@@ -111,10 +128,39 @@ class Navigate:
 
     def activate(self, obs):
         self.homing, self.points, self.index = Homing(self.body), None, 0
-        self.state = dict(arrived=False, door_closed=None, blocked_steps=0, no_path=False, replans=0)
+        self.recent, self.escape_left, self.held_by_door = [], self.ESCAPE_STEPS, False
+        self.state = dict(arrived=False, door_closed=None, blocked_steps=0, no_path=False, replans=0, stuck=False,
+                          escapes=0, obstacles_added=0)
 
     def status(self):
         return dict(self.state)
+
+    def _door_frame(self, index):
+        door = self.doorways[index]
+        centre = self.planner.doorway_centre(door)
+        normal = np.asarray(door.get("normal") or (1.0, 0.0), dtype=float)
+        lo, hi = self.planner.doorway_span(index, door)
+        return centre, normal, np.array([-normal[1], normal[0]]), lo, hi
+
+    def _crossing(self, index, dense, pose):
+        """(path index, point to look at, side the robot comes from, normal) where the path crosses this doorway,
+        or None (no crossing, or the robot already stands in the doorway)."""
+        centre, normal, tangent, lo, hi = self._door_frame(index)
+        g, w = (dense - centre) @ normal, (dense - centre) @ tangent
+        within = (w > -lo - 0.1) & (w < hi + 0.1)
+        g_robot, w_robot = (pose[:2] - centre) @ normal, (pose[:2] - centre) @ tangent
+        if abs(g_robot) < 0.3 and -lo - 0.1 < w_robot < hi + 0.1:
+            return None  # already in the doorway
+        flips = np.nonzero((np.sign(g[:-1]) != np.sign(g[1:])) & within[:-1] & within[1:])[0]
+        if len(flips):
+            k = int(flips[0])
+        elif within[-1] and abs(g[-1]) < 0.3:  # the path ends in the doorway
+            k = len(dense) - 1
+        else:
+            return None
+        side = 1.0 if g_robot >= 0 else -1.0
+        offset = float(np.clip(w[k], min(0.0, -(lo - self.EDGE_MARGIN_M)), max(0.0, hi - self.EDGE_MARGIN_M)))
+        return k, centre + offset * tangent, side, normal
 
     def _plan(self, obs):
         goal = self.goal_fn(obs)
@@ -129,30 +175,77 @@ class Navigate:
         s_dense = np.r_[0, np.cumsum(np.linalg.norm(np.diff(dense, axis=0), axis=1))]
         goals = subgoals(path, self.spacing_m)
         s_goals = np.array([s_dense[np.argmin(np.linalg.norm(dense - g, axis=1))] for g in goals])
-        points = [(s, g, None) for s, g in zip(s_goals, goals)]
-        points[-1] = (np.inf, goals[-1], None)  # the goal stays last
-        for i, door in enumerate(self.doorways):
-            centre = self.planner.doorway_centre(door)
-            gaps = np.linalg.norm(dense - centre, axis=1)
-            if gaps.min() > self.CROSS_NEAR_M:
+        points = [(s, g, None, None) for s, g in zip(s_goals, goals)]
+        points[-1] = (np.inf, goals[-1], None, None)  # the goal stays last
+        for i in range(len(self.doorways)):
+            crossing = self._crossing(i, dense, pose)
+            if crossing is None:
                 continue
-            k = int(np.argmin(gaps))
-            normal = np.asarray(door.get("normal") or (1.0, 0.0), dtype=float)
+            k, look, side, normal = crossing
             s_k = s_dense[k]
-            before = dense[max(0, int(np.searchsorted(s_dense, s_k - 1.0)))]
-            after = dense[min(len(dense) - 1, int(np.searchsorted(s_dense, s_k + 1.0)))]
-            if np.linalg.norm(before - centre) < 0.3:  # path starts in the doorway: use the robot's side
-                before = pose[:2]
-            side = 1.0 if (before - centre) @ normal >= 0 else -1.0
-            ends_inside = np.linalg.norm(after - centre) < 0.3
-            if not ends_inside and side * ((after - centre) @ normal) > 0:
-                continue  # passes the doorway along the wall without crossing it
             last = len(points) - 1
             points = [p for j, p in enumerate(points) if abs(p[0] - s_k) > 1.0 or j == last]
-            points += [(s_k - 0.01, centre + side * self.PRE_M * normal, i),
-                       (s_k + 0.01, centre - side * self.POST_M * normal, None)]
+            points += [(s_k - 0.01, look + side * self.PRE_M * normal, i, look),
+                       (s_k + 0.01, look - side * self.POST_M * normal, None, None)]
         points.sort(key=lambda p: p[0])
-        self.points, self.index = [(p[1], p[2]) for p in points], 0
+        self.points, self.index = [(p[1], p[2], p[3]) for p in points], 0
+
+    def _guard_turn(self, pose, step, target):
+        """Turning in place near an obstacle wedges the base (onboard smoke 7131139, house 1126): move away first,
+        then drive without turning."""
+        if abs(step[2]) < 1e-6 or self.planner.clearance(pose[:2]) >= self.TURN_CLEARANCE_M:
+            if abs(step[2]) >= 1e-6:
+                self.escape_left = self.ESCAPE_STEPS
+            return step
+        if self.escape_left > 0:
+            away = self.planner.escape_direction(pose[:2])
+            if away is not None:
+                self.escape_left -= 1
+                self.state["escapes"] += 1
+                move = away * MAX_STEP_M * 0.6
+                return np.array([move[0], move[1], 0.0])
+        if target is None:
+            return step  # facing a doorway from its check point: turn anyway
+        move = planar_step(pose, target, face_motion=False)
+        return np.array([move[0], move[1], 0.0])
+
+    def _drive(self, pose, step):
+        """Base command, with the no-progress check over the last `STUCK_WINDOW` driving steps."""
+        if np.hypot(*step[:2]) > 1e-4 or abs(step[2]) > 1e-4:
+            self.recent.append(np.asarray(pose, dtype=float).copy())
+            del self.recent[:-self.STUCK_WINDOW]
+            if len(self.recent) == self.STUCK_WINDOW:
+                first, last = self.recent[0], self.recent[-1]
+                if (np.hypot(*(last[:2] - first[:2])) < self.STUCK_MOVE_M
+                        and abs(wrap(last[2] - first[2])) < self.STUCK_TURN_RAD):
+                    self.state["stuck"] = True
+                    return hold()
+        else:
+            self.recent.clear()
+        return {"base": step}
+
+    def _door_in_the_way(self, world_xy):
+        """Index of the leafed doorway whose opening holds most of the blocking points, else None."""
+        for i in range(len(self.doorways)):
+            centre, normal, tangent, lo, hi = self._door_frame(i)
+            g, w = (world_xy - centre) @ normal, (world_xy - centre) @ tangent
+            inside = (np.abs(g) < self.DOOR_BAND_M) & (w > -lo - 0.1) & (w < hi + 0.1)
+            if inside.mean() > 0.5:
+                return i
+        return None
+
+    def _blocked(self, pose, hits):
+        world = pc.to_map(hits[:, :2], pose)
+        door = self._door_in_the_way(world)
+        if door is not None:
+            self.state["door_closed"], self.held_by_door = door, True
+            return
+        self.state["obstacles_added"] += self.planner.add_obstacles(world)
+        self.state["replans"] += 1
+        if self.state["replans"] > self.MAX_REPLANS:
+            self.state["stuck"] = True
+        else:
+            self.points = None
 
     def action(self, obs):
         if self.homing is not None:
@@ -160,24 +253,26 @@ class Navigate:
             if act is not None:
                 return act
             self.homing = None
+        if self.state["stuck"] or self.held_by_door:
+            return hold()
         if self.points is None:
             self._plan(obs)
             if self.points is None:
                 return hold()
         pose = obs["pose_estimate"]
         while self.index < len(self.points):
-            target, check = self.points[self.index]
+            target, check, look = self.points[self.index]
             if np.linalg.norm(target - pose[:2]) > 0.1:
                 break
             if check is None:
                 self.index += 1
                 continue
-            # At the check point before a leafed doorway: face it, then look whether it is passable.
-            centre = self.planner.doorway_centre(self.doorways[check])
-            facing = wrap(math.atan2(centre[1] - pose[1], centre[0] - pose[0]) - pose[2])
+            # At the check point before a leafed doorway: face the crossing, then look whether it is passable.
+            facing = wrap(math.atan2(look[1] - pose[1], look[0] - pose[0]) - pose[2])
             if abs(facing) > 0.1:
-                return {"base": np.array([0.0, 0.0, float(np.clip(facing, -MAX_TURN_RAD, MAX_TURN_RAD))])}
-            if pc.passage_free(obs, centre, pose):
+                turn = np.array([0.0, 0.0, float(np.clip(facing, -MAX_TURN_RAD, MAX_TURN_RAD))])
+                return self._drive(pose, self._guard_turn(pose, turn, None))
+            if pc.passage_free(obs, look, pose):
                 self.state["door_closed"] = None
                 self.index += 1
                 continue
@@ -187,16 +282,17 @@ class Navigate:
             self.state["arrived"] = bool(np.linalg.norm(self.goal[:2] - pose[:2]) < self.ARRIVE_M)
             return hold()
         target = self.points[self.index][0]
-        step = planar_step(pose, target)
-        if np.hypot(*step[:2]) > 0 and pc.obstacle_ahead(obs, self.obstacle_m, direction=pc.to_base(
-                np.asarray([pose[:2] + step[:2]]), pose)[0]):
-            self.state["blocked_steps"] += 1
-            if self.state["blocked_steps"] % 50 == 0:  # replan now and then; the map may be wrong
-                self.state["replans"] += 1
-                self.points = None
-            return {"base": np.array([0.0, 0.0, step[2]])}
+        step = self._guard_turn(pose, planar_step(pose, target), target)
+        if np.hypot(*step[:2]) > 0:
+            direction = pc.to_base(np.asarray([pose[:2] + step[:2]]), pose)[0]
+            hits = pc.obstacle_points(obs, self.obstacle_m, direction=direction)
+            if len(hits) >= self.MIN_HITS:
+                self.state["blocked_steps"] += 1
+                if self.state["blocked_steps"] % self.BLOCKED_STEPS_PER_REPLAN == 0:
+                    self._blocked(pose, hits)
+                return self._drive(pose, np.array([0.0, 0.0, 0.0]))
         self.state["blocked_steps"] = 0
-        return {"base": step}
+        return self._drive(pose, step)
 
     def cancel(self):
         self.points = None

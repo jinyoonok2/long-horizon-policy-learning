@@ -80,9 +80,14 @@ class OnboardSystem:
         self.rooms = self._rooms(first_obs["pose_estimate"])
 
     def _rooms(self, pose):
-        """Candidate target rooms, nearest by A* path first."""
+        """Candidate target rooms, nearest by A* path first. "Open the door to the bedroom" leads out of the room
+        the robot stands in, so that room is left out when another one matches (house 1126: start in "bedroom 2",
+        target "bedroom"; the nearest match was the start room)."""
         names = [n for n in self.planner.setup["room_names"]
                  if n == self.parsed["room"] or re.fullmatch(re.escape(self.parsed["room"]) + r" \d+", n)]
+        if self.parsed["door"]:
+            here = self.planner.room_at(pose[:2])
+            names = [n for n in names if n != here] or names
         ranked = []
         for name in names:
             goal = self.planner.room_goal(name)
@@ -162,9 +167,10 @@ class RuleSupervisor:
     profile, model_called, privileged = "rule_realistic", False, False
 
     def __init__(self, system: OnboardSystem, *, dwell: int = 2, open_queries: int = 80, pick_queries: int = 80,
-                 door_retries: int = 2):
+                 door_retries: int = 2, nav_retries: int = 3):
         self.system, self.dwell = system, dwell
         self.open_queries, self.pick_queries, self.door_retries = open_queries, pick_queries, door_retries
+        self.nav_retries, self.nav_recoveries = nav_retries, 0
         self.skill, self.queries, self.hold, self.recoveries = IDLE, 0, 0, 0
         self.after_recover = APPROACH_DOOR
 
@@ -183,6 +189,14 @@ class RuleSupervisor:
                 return self._after_dwell(APPROACH_DOOR)
             if st.get("arrived"):
                 return self._after_dwell(APPROACH_OBJECT)
+            if st.get("stuck"):  # no progress or too many replans: back off, then plan again
+                if self.nav_recoveries >= self.nav_retries:
+                    return Decision(STOP)
+                decision = self._after_dwell(RECOVER)
+                if decision.command == RECOVER:
+                    self.nav_recoveries += 1
+                    self.after_recover = NAVIGATE
+                return decision
             return Decision(CONTINUE)
         if skill in (APPROACH_DOOR, APPROACH_OBJECT):
             if st.get("at_pose"):
@@ -199,7 +213,8 @@ class RuleSupervisor:
             return Decision(RECOVER if self.recoveries < self.door_retries else STOP)
         if skill == RECOVER:
             if st.get("done"):
-                self.recoveries += 1
+                if self.after_recover == APPROACH_DOOR:  # navigation recoveries are counted when chosen
+                    self.recoveries += 1
                 return Decision(self.after_recover)
             return Decision(CONTINUE)
         if skill == PICK:

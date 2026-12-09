@@ -77,9 +77,9 @@ def project(obs, points_base: np.ndarray, camera: str = POINT_CAMERA) -> tuple[n
     return xy, inside
 
 
-def obstacle_ahead(obs, distance_m: float = 0.5, half_width_m: float = ROBOT_HALF_WIDTH_M,
-                   direction=(1.0, 0.0), min_points: int = 30) -> bool:
-    """True if head depth shows something between floor and head height in the corridor the base would sweep
+def obstacle_points(obs, distance_m: float = 0.5, half_width_m: float = ROBOT_HALF_WIDTH_M,
+                    direction=(1.0, 0.0)) -> np.ndarray:
+    """Head-depth points (base frame, N x 3) between floor and head height in the corridor the base would sweep
     within `distance_m` along `direction` (base frame). Only the head camera's field of view is covered."""
     points = unproject(obs)
     d = np.asarray(direction, dtype=float)
@@ -89,7 +89,13 @@ def obstacle_ahead(obs, distance_m: float = 0.5, half_width_m: float = ROBOT_HAL
     own = (points[:, 0] < SELF_X_M) & (np.abs(points[:, 1]) < SELF_Y_M) & (points[:, 2] > SELF_Z_M)
     hit = ((along > 0.1) & (along < 0.1 + distance_m) & (np.abs(across) < half_width_m)
            & (points[:, 2] > FLOOR_M) & (points[:, 2] < CEILING_M) & ~own)
-    return int(hit.sum()) >= min_points
+    return points[hit]
+
+
+def obstacle_ahead(obs, distance_m: float = 0.5, half_width_m: float = ROBOT_HALF_WIDTH_M,
+                   direction=(1.0, 0.0), min_points: int = 30) -> bool:
+    """True if `obstacle_points` finds at least `min_points` in the swept corridor."""
+    return len(obstacle_points(obs, distance_m, half_width_m, direction)) >= min_points
 
 
 def passage_free(obs, point_map, pose, half_width_m: float = 0.3, min_points: int = 30) -> bool | None:
