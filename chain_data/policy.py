@@ -2064,13 +2064,21 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             self.pick_result["error_message"] = message[:300]
             if "out of memory" in message:
                 self.pick_result["gpu_free_gb_at_error"] = self._gpu_free_gb()
-                return self._fail(ChainStage.PICK, "gpu_out_of_memory")
-            if "Max planning reattempts reached" in message:
-                return self._fail(ChainStage.PICK, "pick_planner_failed")
-            if "no planned trajectory" in message:
-                return self._fail(ChainStage.PICK, "pick_no_trajectory")
-            log.exception("[CHAIN] pick expert error")
-            return self._fail(ChainStage.PICK, "pick_expert_error")
+                failure = "gpu_out_of_memory"
+            elif "Max planning reattempts reached" in message:
+                failure = "pick_planner_failed"
+            elif "no planned trajectory" in message:
+                failure = "pick_no_trajectory"
+            else:
+                log.exception("[CHAIN] pick expert error")
+                failure = "pick_expert_error"
+        else:
+            failure = None
+        if failure is not None:
+            # Failed outside the except block: inside it the exception's traceback still holds the expert's
+            # frames, so a retry (policy.retry_stages) could not free its cuRobo memory (~13 GB). The next pick
+            # then ran out of GPU memory on 16-20 GB cards (retry pilot 7141354, 7 of 57 chains).
+            return self._fail(ChainStage.PICK, failure)
         arm = getattr(self._pick_policy, "arm_side", None)
         close = self.config.policy_config.pick_gripper_close_command
         key = f"{arm}_gripper"
@@ -2457,6 +2465,7 @@ class ChainPolicy(NavThenDoorOpeningPolicy):
             return self._fail(ChainStage.PICK, "object_fell_after_release")
         self._cap_base["pick"] = self.stage_steps.get(ChainStage.PICK.value, 0)
         self._approach_override = self._pick_retry_pose(attempt)
+        self._release_experts()  # again, now that nothing from the failed attempt is held: GPU memory back
         self._start_object_navigation()
         return self._object_navigation_action()
 
