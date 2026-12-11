@@ -78,13 +78,23 @@ class Body:
             action[g] = np.clip(error, -ARM_STEP_RAD, ARM_STEP_RAD)
         return action, done
 
+    def home_error(self, obs) -> float:
+        """Largest arm joint distance from home (rad)."""
+        return max(float(np.abs(self.home[g] - np.asarray(obs["qpos"][g], dtype=float)).max()) for g in ARMS)
+
 
 class Homing:
     """Release first (grippers open, arms still, base still), then arms home: a held handle or object is let go
-    before the arms move."""
+    before the arms move. Arms that stop getting closer (`STALL_STEPS` without `STALL_RAD` of progress: held by a
+    door leaf or furniture) end it: `blocked` when still more than `NEAR_RAD` off home. Without this the robot
+    waited forever with no status (CPU door check 20261211: arms pushed 1.2-2.7 rad off home stayed there and
+    navigation held still for 1,500 actions)."""
+
+    STALL_STEPS, STALL_RAD, NEAR_RAD = 30, 0.01, 0.15
 
     def __init__(self, body, release_steps: int = 10):
-        self.body, self.release_steps, self.steps, self.done = body, release_steps, 0, False
+        self.body, self.release_steps, self.steps = body, release_steps, 0
+        self.done, self.blocked, self.best, self.since_best = False, False, np.inf, 0
 
     def action(self, obs):
         if self.done:
@@ -93,8 +103,13 @@ class Homing:
         if self.steps <= self.release_steps:
             return dict(open_grippers(), base=np.zeros(3))
         action, done = self.body.toward_home(obs)
-        if done:
-            self.done = True
+        error = self.body.home_error(obs)
+        if error < self.best - self.STALL_RAD:
+            self.best, self.since_best = error, 0
+        else:
+            self.since_best += 1
+        if done or self.since_best >= self.STALL_STEPS:
+            self.done, self.blocked = True, not done and error > self.NEAR_RAD
             return None
         return dict(action, base=np.zeros(3))
 
@@ -110,8 +125,10 @@ class Navigate:
     closed door; elsewhere it goes into the map and the robot replans around it. No progress while driving, or
     too many replans: `stuck`, and the supervisor recovers (back off, arms home) and navigates again.
 
+    Arms that cannot get home (`Homing.blocked`) are `stuck` too: the supervisor's recovery backs off first.
+
     status: arrived, door_closed (index into the planner's leafed doorways, else None), blocked_steps, no_path,
-    replans, stuck, escapes, obstacles_added."""
+    replans, stuck, escapes, obstacles_added, arms_blocked."""
 
     PRE_M, POST_M, ARRIVE_M = 0.8, 0.9, 0.25
     EDGE_MARGIN_M = 0.45  # cross at least this far inside the opening's ends
@@ -130,7 +147,7 @@ class Navigate:
         self.homing, self.points, self.index = Homing(self.body), None, 0
         self.recent, self.escape_left, self.held_by_door = [], self.ESCAPE_STEPS, False
         self.state = dict(arrived=False, door_closed=None, blocked_steps=0, no_path=False, replans=0, stuck=False,
-                          escapes=0, obstacles_added=0)
+                          escapes=0, obstacles_added=0, arms_blocked=False)
 
     def status(self):
         return dict(self.state)
@@ -252,6 +269,8 @@ class Navigate:
             act = self.homing.action(obs)
             if act is not None:
                 return act
+            if self.homing.blocked:
+                self.state["arms_blocked"] = self.state["stuck"] = True
             self.homing = None
         if self.state["stuck"] or self.held_by_door:
             return hold()
@@ -362,7 +381,7 @@ class Approach:
         self.rule = self.rule_fn()
         self.target, self.steps, self.scanned, self.homing = None, 0, 0.0, Homing(self.body)
         self.anchor = None  # robot pose when the target was first seen: fixes the side of the standing pose
-        self.state = dict(found=False, target_map=None, at_pose=False, scanned_rad=0.0)
+        self.state = dict(found=False, target_map=None, at_pose=False, scanned_rad=0.0, arms_blocked=False)
 
     def status(self):
         return dict(self.state)
@@ -382,6 +401,7 @@ class Approach:
             act = self.homing.action(obs)
             if act is not None:
                 return act
+            self.state["arms_blocked"] = self.homing.blocked  # recorded; the approach goes on
             self.homing = None
         pose = obs["pose_estimate"]
         if self.target is None or self.steps % self.remeasure == 0:
@@ -477,14 +497,15 @@ class MolmoBotSkill:
 
 
 class Recover:
-    """Open the grippers, back off along the robot's own heading (`back_m`), then arms home."""
+    """Open the grippers, back off along the robot's own heading (`back_m`), then arms home (`Homing` without its
+    release: done also when the arms stop getting closer, `arms_blocked` then)."""
 
     def __init__(self, body, *, back_m: float = 0.3, release_steps: int = 10):
         self.body, self.back_m, self.release_steps = body, back_m, release_steps
 
     def activate(self, obs):
-        self.steps, self.moved = 0, 0.0
-        self.state = dict(done=False)
+        self.steps, self.moved, self.homing = 0, 0.0, Homing(self.body, release_steps=0)
+        self.state = dict(done=False, arms_blocked=False)
 
     def status(self):
         return dict(self.state)
@@ -498,9 +519,11 @@ class Recover:
             yaw = obs["pose_estimate"][2]
             back = -MAX_STEP_M / 2 * np.array([math.cos(yaw), math.sin(yaw)])
             return dict(open_grippers(), base=np.array([back[0], back[1], 0.0]))
-        action, done = self.body.toward_home(obs)
-        self.state["done"] = done
-        return dict(action, base=np.zeros(3))
+        act = self.homing.action(obs)
+        if act is None:
+            self.state.update(done=True, arms_blocked=self.homing.blocked)
+            return dict(open_grippers(), base=np.zeros(3))
+        return act
 
     def cancel(self):
         pass

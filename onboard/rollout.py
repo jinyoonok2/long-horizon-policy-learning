@@ -152,7 +152,7 @@ def run_episode(task, molmobot, *, house: int, split: str, seed: int, level: str
                   map_level=map_level, instruction=instruction, parsed=system.parsed, rooms=system.rooms,
                   pointer=getattr(pointer, "name", None), seconds=round(time.time() - started, 1),
                   dropped_keys=sorted(sensors.dropped), score=score, result=_plain(result),
-                  statuses=statuses)
+                  door_checks=_plain(system.door_checks), statuses=statuses)
     if output is not None:
         output.mkdir(parents=True, exist_ok=True)
         (output / f"episode_{seed}.json").write_text(json.dumps(record, indent=1, default=str) + "\n")

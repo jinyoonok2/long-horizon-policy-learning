@@ -77,6 +77,7 @@ class OnboardSystem:
         self.door_tries, self.door_attempts = ("pull", "push"), 0
         self.current = None
         self.latest = first_obs
+        self.door_checks = []  # door_passable() results, for the episode record
         self.rooms = self._rooms(first_obs["pose_estimate"])
 
     def _rooms(self, pose):
@@ -157,7 +158,10 @@ class OnboardSystem:
         if not doors:
             return None
         door = min(doors, key=lambda d: np.linalg.norm(self.planner.doorway_centre(d) - pose[:2]))
-        return pc.passage_free(self.latest, self.planner.doorway_centre(door), pose)
+        free = pc.passage_free(self.latest, self.planner.doorway_centre(door), pose)
+        self.door_checks.append(dict(free=free, pose=[round(float(v), 3) for v in pose],
+                                     doorway=[round(float(v), 3) for v in self.planner.doorway_centre(door)]))
+        return free
 
 
 class RuleSupervisor:
@@ -173,11 +177,13 @@ class RuleSupervisor:
         self.nav_retries, self.nav_recoveries = nav_retries, 0
         self.skill, self.queries, self.hold, self.recoveries = IDLE, 0, 0, 0
         self.after_recover = APPROACH_DOOR
+        self.opens = 0  # "open" activations; a door found closed again after door_retries + 1 of them stops
 
     def choose(self, packet):
         skill = packet["current_skill"]
         if skill != self.skill:
             self.skill, self.queries, self.hold = skill, 0, 0
+            self.opens += skill == OPEN
         self.queries += 1
         st = self.system.status()
         if skill == IDLE:
@@ -186,6 +192,8 @@ class RuleSupervisor:
             if st.get("no_path"):
                 return Decision(STOP)
             if st.get("door_closed") is not None:
+                if self.opens > self.door_retries:
+                    return Decision(STOP)
                 return self._after_dwell(APPROACH_DOOR)
             if st.get("arrived"):
                 return self._after_dwell(APPROACH_OBJECT)
@@ -207,7 +215,10 @@ class RuleSupervisor:
         if skill == OPEN:
             if self.queries < self.open_queries:
                 return Decision(CONTINUE)
-            if self.system.door_passable():
+            # None = the doorway is outside the head depth view (after opening the robot faces the handle beside
+            # the opening: both door chains of smoke 7141326, door open, recovered instead). Navigation faces the
+            # crossing and looks before it passes; a door still closed sends it back here (capped by opens).
+            if self.system.door_passable() in (True, None):
                 return Decision(NAVIGATE)
             self.after_recover = APPROACH_DOOR
             return Decision(RECOVER if self.recoveries < self.door_retries else STOP)
