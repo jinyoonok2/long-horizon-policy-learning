@@ -11,7 +11,7 @@ Targets: the door handle (door chains, door stages only: navigate + open door) a
 Frames are written as JPEG (640x360) under $PART_BASELINE_ROOT/prepared/pointing/<dataset>/images/; examples
 are rows of examples.jsonl with house, trial, step, stage, target, query, points, visible, split.
 
-    python -m pointing.export --dataset chain_wave1_20261206 [--houses 1185] [--stride 10]
+    python -m pointing.export --dataset chain_wave1_20261206 [--houses 1185] [--stride 10] [--part p000]
 """
 import argparse
 import json
@@ -123,13 +123,14 @@ def main():
     parser.add_argument("--stride", type=int, default=10)
     parser.add_argument("--negative-rate", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--part", default=None, help="manifest name suffix for one array task (default: the houses)")
     args = parser.parse_args()
     store = Path(os.environ["PART_BASELINE_ROOT"])
     dataset = store / "datasets" / args.dataset
     out_dir = store / "prepared" / "pointing" / args.dataset
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
-    suffix = "" if not args.houses else "_" + "_".join(map(str, args.houses))
+    suffix = f"_{args.part}" if args.part else ("" if not args.houses else "_" + "_".join(map(str, args.houses)))
     manifest = out_dir / f"examples{suffix}.jsonl"
     counts = dict(chains=0, rows=0, positives=0, failed=0)
     with manifest.open("w") as out:
