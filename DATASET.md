@@ -118,6 +118,34 @@ separately and never mixed into training inputs of the R models.
   `salvage.json` in a dataset lists `navigate>open_door>navigate` segments cut from
   door chains that failed only at the pick (rows up to the pick start).
 
+## Phase-1 data (final, December 14, 2026)
+
+Counts from `python -m chain_data.table --json $PART_BASELINE_ROOT/prepared/episode_table.json`
+(read-only; about 2.5 min). A chain is a retry chain when one of its `chain.attempts` was retried
+(recovery waves only). The two retry pilots (`chain_retry_pilot_20261209`,
+`chain_retry_pilot2_20261211`) are tests, not training data.
+
+| Group | Door chains: ok / run | Navigate → pick: ok / run | Notes |
+| --- | --- | --- | --- |
+| main (11 datasets: wave 1 to wave 7, backfills, navigate → pick pilot) | 620 / 2,424 | 2,073 / 3,002 | plus 312 door segments (`salvage.json`); 470 of the successful chains predate the head-depth fix |
+| recovery (`chain_recovery_20261211`, `chain_recovery2_20261212`), no retry needed | 306 / 629 | 1,114 / 1,184 | successes join the main training data |
+| recovery, retried after the expert's own failure | 151 recovered / 571 | 125 recovered / 505 | 1,076 retry chains, 276 recovered |
+
+Use (decisions of December 13, 2026):
+
+- **Successful episodes:** 2,693 main chains + 312 segments + 1,420 recovery-wave successes without a
+  retry = 4,425.
+- **Retry chains** (1,076) go to the supervisor only, in a "successful only" vs "successful + retry
+  chains" comparison (same initialization, same epochs).
+- **NavDP** uses only chains recorded after the head-depth fix (leaves out 470 chains and 99 segments).
+- **Pointing examples:** `prepared/pointing/<dataset>/examples_pNNN.jsonl` + 640×360 head-depth-camera
+  RGB JPEGs (8.3 GB): 321,084 examples, 250,107 with the target visible (main 178,989 from 5,426 chains;
+  recovery 142,095 from 2,889 chains; 0 failed). Houses are split 90 / 10 into train / calibration by
+  `pointing.export.house_split`.
+- **Setup maps:** `prepared/setup_maps/train/house_<id>.npz`, 4,208 houses (25 MB).
+- Built by the CPU arrays `recordings/prep_main_20261213` (80 tasks) and `recordings/prep_recovery_20261213`
+  (39 tasks; submitted on its own after the last recovery wave).
+
 ---
 
 # Part 2. Course-version data (frozen)
