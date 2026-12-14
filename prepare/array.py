@@ -5,6 +5,8 @@ Steps (chosen per plan, run in this order for each task's houses):
 - `setup_maps`: `onboard.setup_map build` for the task's houses (train split; existing maps are kept). Each house
   is given to one task only, so two tasks never write the same map.
 - `pointing`: `pointing.export` for the task's houses of one dataset -> prepared/pointing/<dataset>/examples_<part>.jsonl.
+- `navdp`: `navdp.export` for the task's houses of one dataset -> prepared/navdp/<dataset>/manifest_<part>.jsonl + one h5
+  per chain (chains recorded after the head-depth fix only).
 
 A task = one dataset and up to `--houses-per-task` of its houses that have chain records. Houses are listed when
 the plan is made, so a plan for datasets that are still being generated is made later: `--after JOBID` submits a
@@ -25,14 +27,15 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = Path(os.environ.get("PART_BASELINE_ROOT", "/bigtemp/xna8aw/long-horizon-policy-learning/baseline"))
-STEPS = ("setup_maps", "pointing")
-PACKAGES = ("prepare", "onboard", "pointing", "chain_data")
+STEPS = ("setup_maps", "pointing", "navdp")
+PACKAGES = ("prepare", "onboard", "pointing", "chain_data", "navdp")
 
 WORKER = r'''#!/usr/bin/env bash
 set -euo pipefail
 ulimit -c 0
 source "$BASELINE_REPO/env.sh"
-# prepare, onboard, pointing and chain_data come from the copy made at submission; submodules from the worktree.
+# prepare, onboard, pointing, chain_data and navdp come from the copy made at submission; the rest (submodules,
+# navigation_opening) from the worktree.
 export PYTHONPATH="$PREP_RUN/code:$BASELINE_REPO:$BASELINE_REPO/LRL_project:$BASELINE_REPO/MolmoBot/MolmoBot:$PYTHONPATH"
 export PYTHONUNBUFFERED=1 MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=0
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
@@ -127,6 +130,9 @@ def run(args):
         subprocess.run(python + ["onboard.setup_map", "build", "--houses", *map(str, task["map_houses"])], check=True)
     if "pointing" in record["steps"]:
         subprocess.run(python + ["pointing.export", "--dataset", task["dataset"], "--part", task["part"],
+                                 "--houses", *map(str, task["houses"])], check=True)
+    if "navdp" in record["steps"]:
+        subprocess.run(python + ["navdp.export", "--dataset", task["dataset"], "--part", task["part"],
                                  "--houses", *map(str, task["houses"])], check=True)
 
 
