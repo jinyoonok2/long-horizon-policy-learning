@@ -15,6 +15,7 @@ hit rate (first point within 5 % of the image width of a labelled mask point), m
 
     python -m pointing.train run --output $PART_BASELINE_ROOT/models/pointing/<name> --datasets ... [--smoke]
     python -m pointing.train plan --name pointing_smoke_20261213 --datasets ... --smoke [--submit]   # Slurm GPU job
+    python -m pointing.train plan --name <main run> --datasets ... --after <check-run job id> --submit
 """
 import argparse
 import json
@@ -177,6 +178,8 @@ def plan(args):
                "--constraint=" + args.constraint, "--cpus-per-task=8", "--mem=" + args.mem, "--time=" + args.time,
                "--no-requeue", "--job-name=pointing", f"--export=ALL,RUN_DIR={run_dir},OUTPUT={output},BASELINE_REPO={root}",
                f"--output={run_dir}/%j.out", f"--error={run_dir}/%j.err", str(run_dir / "worker.sh")]
+    if args.after:  # e.g. the check run: this job starts only if that one ends without error
+        command.insert(-1, f"--dependency=afterok:{args.after}")
     if not args.submit:
         print(" ".join(command)); print(" ".join(forward))
         return
@@ -215,6 +218,7 @@ def main():
     p.add_argument("--constraint", default="a100_80gb")
     p.add_argument("--mem", default="64G")
     p.add_argument("--time", default="24:00:00")
+    p.add_argument("--after", help="Slurm job id that must end successfully before this job starts")
     p.add_argument("--submit", action="store_true")
     args = parser.parse_args()
     run(args) if args.cmd == "run" else plan(args)
