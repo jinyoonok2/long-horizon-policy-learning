@@ -107,29 +107,25 @@ def features(model, rows, cache: Path, device) -> None:
 
 
 class Data:
-    """All queries of the given chains: memory tokens (cache) + goal + actions + waypoints, loaded per batch."""
+    """All queries of the given chains: memory tokens (cache) + goal + actions + waypoints, read once into RAM
+    (about 0.1 MB per query, 8 GB for all chains); opening the files per batch costs about 50 ms per file."""
 
     def __init__(self, rows, cache: Path, goal: str):
-        self.rows, self.cache, self.goal = rows, cache, goal
+        import h5py
         self.index = [(c, q) for c, row in enumerate(rows) for q in range(row["queries"])]
+        prefix, target = ("subgoal", "subgoal") if goal == "subgoal" else ("end", "end_goal")
+        self.chains = []
+        for row in rows:
+            with h5py.File(cache / f"{row['dataset']}__{row['file']}", "r") as m, h5py.File(row["path"], "r") as f:
+                arrays = (m["memory"][:], f[target][:], f[f"{prefix}_actions"][:], f[f"{prefix}_waypoints"][:])
+            if any(len(a) != row["queries"] for a in arrays):
+                raise RuntimeError(f"query count differs from the manifest: {row['path']}")
+            self.chains.append(arrays)
 
     def batch(self, items, device):
-        import h5py
         import torch
-        by_chain = {}
-        for order, (c, q) in enumerate(items):
-            by_chain.setdefault(c, []).append((order, q))
-        memory, goal, actions, waypoints = ([None] * len(items) for _ in range(4))
-        for c, entries in by_chain.items():
-            row = self.rows[c]
-            with h5py.File(self.cache / f"{row['dataset']}__{row['file']}", "r") as m, h5py.File(row["path"], "r") as f:
-                for order, q in entries:
-                    memory[order] = m["memory"][q]
-                    goal[order] = f["subgoal" if self.goal == "subgoal" else "end_goal"][q]
-                    actions[order] = f["subgoal_actions" if self.goal == "subgoal" else "end_actions"][q]
-                    waypoints[order] = f["subgoal_waypoints" if self.goal == "subgoal" else "end_waypoints"][q]
-        as_t = lambda x: torch.as_tensor(np.stack(x), device=device, dtype=torch.float32)
-        return as_t(memory), as_t(goal), as_t(actions), as_t(waypoints)
+        return tuple(torch.as_tensor(np.stack([self.chains[c][k][q] for c, q in items]), device=device,
+                                     dtype=torch.float32) for k in range(4))
 
 
 def evaluate(model, data: Data, items, sample_items, device) -> dict:
@@ -254,7 +250,7 @@ def plan(args):
                "--batch", str(args.batch), "--lr", str(args.lr), "--sample-queries", str(args.sample_queries),
                "--seed", str(args.seed)] + (["--smoke"] if args.smoke else [])
     command = ["sbatch", "--parsable", "--account=xna8aw_base", "--partition=gpu", "--gres=gpu:1",
-               "--constraint=" + args.constraint, "--cpus-per-task=8", "--mem=" + args.mem, "--time=" + args.time,
+               "--constraint=" + args.constraint, f"--cpus-per-task={args.cpus}", "--mem=" + args.mem, "--time=" + args.time,
                "--no-requeue", "--job-name=navdp", f"--export=ALL,RUN_DIR={run_dir},OUTPUT={output},BASELINE_REPO={root}",
                f"--output={run_dir}/%j.out", f"--error={run_dir}/%j.err", str(run_dir / "worker.sh")]
     if args.after:
@@ -294,8 +290,9 @@ def main():
     for action in r._actions[1:]:
         if action.dest not in ("output",):
             p._add_action(action)
-    p.add_argument("--constraint", default="a100_80gb")
-    p.add_argument("--mem", default="64G")
+    p.add_argument("--constraint", default="rtx_4000")  # 8 GB; training needs about 2 GB
+    p.add_argument("--cpus", type=int, default=4)
+    p.add_argument("--mem", default="32G")
     p.add_argument("--time", default="24:00:00")
     p.add_argument("--after", help="Slurm job id that must end successfully before this job starts")
     p.add_argument("--submit", action="store_true")
