@@ -104,11 +104,13 @@ def run(args):
                   train_examples_used=len(train), eval_examples_used=len(calib),
                   gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else None)
     (output / "config.json").write_text(json.dumps(config, indent=1) + "\n")
-    processor, model = molmo2.load("cuda", "bfloat16")
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs=dict(use_reentrant=False))
-    model.enable_input_require_grads()
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    processor, model = molmo2.load(device, "bfloat16")
+    # Checkpointing goes on after the adapters: with it already on, peft makes the input embeddings require grad,
+    # and Molmo2 adds the image features to them in place (error). Non-reentrant checkpointing does not need that.
     model = get_peft_model(model, LoraConfig(r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.05,
                                              target_modules=LORA_TARGETS, bias="none"))
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs=dict(use_reentrant=False))
     trainable = [p for p in model.parameters() if p.requires_grad]
     print(json.dumps(dict(trainable_params=sum(p.numel() for p in trainable))), flush=True)
     metrics = dict(epoch_0=evaluate(processor, model, calib))
@@ -129,7 +131,7 @@ def run(args):
                 row = train[index]
                 batch = encode(processor, row, Image.open(row["image_path"]).convert("RGB"))
                 batch = {k: v.to(model.device) for k, v in batch.items()}
-                with torch.autocast("cuda", dtype=torch.bfloat16):
+                with torch.autocast(device, dtype=torch.bfloat16):
                     loss = model(**batch).loss / args.accumulate
                 loss.backward()
                 running.append(float(loss) * args.accumulate)
