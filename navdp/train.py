@@ -11,13 +11,17 @@ Init (`--init`, training rules: say which in the pre-training check):
 
 Goal (`--goal`): `subgoal` (the expert's position 0.5-2.0 m ahead, as the onboard A* sub-goals) or `end` (the
 navigation segment's end). Data: prepared/navdp/<dataset>/manifest_*.jsonl; train on "train" houses, evaluate on
-"calibration" houses (`pointing.export.house_split`).
+"calibration" houses (`pointing.export.house_split`). Queries whose goal is beside or behind the robot (x <= 0, which
+the export clips to 0, so the goal no longer matches the path) are left out of both; onboard, the robot must turn
+towards such a sub-goal before NavDP is asked.
 
 Steps: (1) memory features from the frozen RGB-D encoder for every query, cached as float16 per chain;
 (2) diffusion training (objective of the course: noise MSE, AdamW, clip 1.0); (3) evaluation before training and
 after each epoch on the calibration queries: noise MSE (fixed noise) and, on up to `--sample-queries` queries,
-16 sampled trajectories per query: waypoint error (mean over the 24 waypoints, metres) of the best sample and of
-the sample NavDP's own critic ranks first, and final-waypoint error. Selected epoch: lowest critic-first error.
+16 sampled trajectories per query. Errors are in metres, over the moving waypoints only (the path ends at the goal
+and the remaining waypoints repeat it): the best sample, the sample NavDP's own critic ranks first, the sample that
+ends nearest the goal, the mean of the 16, and the reference every model must beat, a straight line to the goal.
+`curved` = the third of the sampled queries where the line is worst. Selected epoch: lowest critic-first error.
 
     python -m navdp.train run --output $PART_BASELINE_ROOT/models/navdp/<name> --datasets ... --init scratch [--smoke]
     python -m navdp.train plan --name <name> --datasets ... --init scratch [--after JOBID] [--submit]  # Slurm GPU job
@@ -112,7 +116,6 @@ class Data:
 
     def __init__(self, rows, cache: Path, goal: str):
         import h5py
-        self.index = [(c, q) for c, row in enumerate(rows) for q in range(row["queries"])]
         prefix, target = ("subgoal", "subgoal") if goal == "subgoal" else ("end", "end_goal")
         self.chains = []
         for row in rows:
@@ -121,6 +124,9 @@ class Data:
             if any(len(a) != row["queries"] for a in arrays):
                 raise RuntimeError(f"query count differs from the manifest: {row['path']}")
             self.chains.append(arrays)
+        queries = [(c, q) for c, row in enumerate(rows) for q in range(row["queries"])]
+        self.index = [(c, q) for c, q in queries if self.chains[c][1][q, 0] > 0]  # goal in front (see the module note)
+        self.dropped = len(queries) - len(self.index)
 
     def batch(self, items, device):
         import torch
@@ -140,7 +146,7 @@ def evaluate(model, data: Data, items, sample_items, device) -> dict:
             loss = objective(model, memory, goal, actions, generator=generator)
             total += float(loss) * len(memory)
             seen += len(memory)
-        best, ranked, final = [], [], []
+        errors = {}
         torch.manual_seed(20261214)
         for start in range(0, len(sample_items), 8):
             memory, goal, _, waypoints = data.batch(sample_items[start:start + 8], device)
@@ -154,15 +160,36 @@ def evaluate(model, data: Data, items, sample_items, device) -> dict:
                 action = model.noise_scheduler.step(model_output=noise, timestep=t, sample=action).prev_sample
             critic = model.predict_critic(action, rgbd).reshape(n, k)
             paths = torch.cumsum(action / 4.0, dim=1).reshape(n, k, 24, 3)[..., :2]
-            error = (paths - waypoints[:, None, :, :2]).norm(dim=-1)  # n, k, 24
-            mean = error.mean(dim=-1)
-            best += mean.min(dim=1).values.tolist()
-            top = critic.argmax(dim=1)
-            ranked += mean[torch.arange(n), top].tolist()
-            final += error[torch.arange(n), top, -1].tolist()
-    return dict(noise_mse=total / seen, queries=seen, sampled_queries=len(best),
-                waypoint_error_best_of_16_m=float(np.mean(best)), waypoint_error_critic_first_m=float(np.mean(ranked)),
-                final_error_critic_first_m=float(np.mean(final)))
+            for name, value in path_errors(paths, critic, goal[:, :2], waypoints[..., :2]).items():
+                errors.setdefault(name, []).extend(value.tolist())
+    errors = {name: np.array(value) for name, value in errors.items()}
+    curved = np.argsort(-errors["line"], kind="stable")[:max(1, len(sample_items) // 3)]
+    return dict(noise_mse=total / seen, queries=seen, sampled_queries=len(sample_items),
+                error_m={name: float(value.mean()) for name, value in errors.items()},
+                error_curved_m={name: float(value[curved].mean()) for name, value in errors.items()})
+
+
+def path_errors(paths, critic, goal, target) -> dict:
+    """Mean distance to the expert path over its moving waypoints, per query, for each way to pick a path.
+    paths: n, k, 24, 2; critic: n, k; goal: n, 2; target: n, 24, 2 (robot frame, metres)."""
+    import torch
+    n, rows = len(paths), torch.arange(len(paths), device=paths.device)
+    steps = torch.diff(target, dim=1, prepend=torch.zeros_like(target[:, :1])).norm(dim=-1)
+    moving = (steps > 1e-4).float()
+    moving[:, 0] = 1.0
+
+    def error(path):  # n, ..., 24, 2
+        mask = moving.reshape(n, *[1] * (path.ndim - 3), 24)
+        wanted = target.reshape(n, *[1] * (path.ndim - 3), 24, 2)
+        return ((path - wanted).norm(dim=-1) * mask).sum(dim=-1) / mask.sum(dim=-1)
+
+    every = error(paths)
+    distance = goal.norm(dim=-1, keepdim=True)
+    along = torch.minimum(0.2 * torch.arange(1, 25, device=goal.device)[None], distance)  # the export's spacing
+    line = along[..., None] * (goal / distance.clamp(min=1e-6))[:, None]
+    nearest = (paths[:, :, -1] - goal[:, None]).norm(dim=-1).argmin(dim=1)
+    return dict(best_of_16=every.min(dim=1).values, critic_first=every[rows, critic.argmax(dim=1)],
+                nearest_goal=every[rows, nearest], mean_path=error(paths.mean(dim=1)), line=error(line))
 
 
 def run(args):
@@ -190,6 +217,10 @@ def run(args):
     features(model, train_rows + calib_rows, cache, device)
     train_data, calib_data = Data(train_rows, cache, args.goal), Data(calib_rows, cache, args.goal)
     calib_items = calib_data.index
+    counts = dict(train_queries=len(train_data.index), calibration_queries=len(calib_items),
+                  dropped_goal_not_in_front=dict(train=train_data.dropped, calibration=calib_data.dropped))
+    (output / "config.json").write_text(json.dumps(dict(config, **counts), indent=1) + "\n")
+    print(json.dumps(counts), flush=True)
     sample_items = random.Random(1).sample(calib_items, min(args.sample_queries, len(calib_items)))
     metrics = dict(epoch_0=evaluate(model, calib_data, calib_items, sample_items, device))
     (output / "metrics.json").write_text(json.dumps(metrics, indent=1) + "\n")
@@ -221,7 +252,7 @@ def run(args):
             print(json.dumps(dict(epoch=epoch, **metrics[f"epoch_{epoch}"])), flush=True)
             torch.save({k: v for k, v in model.state_dict().items() if k.startswith(TRAINED_PREFIXES)},
                        output / f"trained_layers_epoch_{epoch:02d}.pt")
-            score = metrics[f"epoch_{epoch}"]["waypoint_error_critic_first_m"]
+            score = metrics[f"epoch_{epoch}"]["error_m"]["critic_first"]
             if score < best:
                 best = score
                 (output / "selected.json").write_text(json.dumps(dict(epoch=epoch, **metrics[f"epoch_{epoch}"])) + "\n")
@@ -291,7 +322,7 @@ def main():
         if action.dest not in ("output",):
             p._add_action(action)
     p.add_argument("--constraint", default="rtx_4000")  # 8 GB; training needs about 2 GB
-    p.add_argument("--cpus", type=int, default=4)
+    p.add_argument("--cpus", type=int, default=2)
     p.add_argument("--mem", default="32G")
     p.add_argument("--time", default="24:00:00")
     p.add_argument("--after", help="Slurm job id that must end successfully before this job starts")
