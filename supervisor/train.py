@@ -67,6 +67,12 @@ def epoch_rows(rows: list[dict], seed: int, scale: float = 1.0) -> list[dict]:
     return out
 
 
+def training_rows(rows: dict[str, list[dict]], sources) -> list[dict]:
+    """Training examples of these sources, without any house that is held out in either source."""
+    held = {str(r["house"]) for s in rows for r in rows[s] if r["split"] == "calibration"}
+    return [r for s in sources for r in rows[s] if r["split"] == "train" and str(r["house"]) not in held]
+
+
 def eval_rows(rows: list[dict], per_cell: int, seed: int) -> list[dict]:
     cells = defaultdict(list)
     for r in rows:
@@ -186,9 +192,9 @@ def run(args):
     output.mkdir(parents=True, exist_ok=False)
     torch.manual_seed(args.seed)
     rows = {s: load_rows(s) for s in ("v1", "molmobot")}
-    train = [r for s in args.sources for r in rows[s] if r["split"] == "train"]
+    train = training_rows(rows, args.sources)
     held = eval_rows([r for s in rows for r in rows[s] if r["split"] == "calibration"], 2 if args.smoke else args.eval_per_cell, 1)
-    shared = {(r["source"], r["house"]) for r in train} & {(r["source"], r["house"]) for r in held}
+    shared = {str(r["house"]) for r in train} & {str(r["house"]) for r in held}
     if shared:
         raise RuntimeError(f"houses in both splits: {sorted(shared)[:3]}")
     device = "cuda" if torch.cuda.is_available() else "cpu"
