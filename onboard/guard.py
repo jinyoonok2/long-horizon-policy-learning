@@ -9,8 +9,8 @@ Two checks:
 
 Boundary files read the simulator on purpose and are exempt: `onboard/sensors.py`, `localization.py`,
 `setup_map.py` (stands in for the robot's mapping run), `rollout.py` (environment side: stepping, scoring),
-`diagnostics.py` (comparisons with recorded truth), `approach_geometry.py` and `pointing/export.py` (training
-labels), and `guard.py`.
+`diagnostics.py` (comparisons with recorded truth), `approach_geometry.py`, `pointing/export.py` and
+`supervisor/export.py` (training labels), and `guard.py`.
 
     python -m onboard.guard          # exit 1 and list violations if any
 """
@@ -21,9 +21,10 @@ import sys
 from onboard.sensors import PRIVILEGED
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL_PACKAGES = ("onboard", "pointing")
+MODEL_PACKAGES = ("onboard", "pointing", "supervisor")
 EXEMPT = {"onboard/sensors.py", "onboard/localization.py", "onboard/setup_map.py", "onboard/rollout.py",
-          "onboard/guard.py", "onboard/diagnostics.py", "onboard/approach_geometry.py", "pointing/export.py"}
+          "onboard/guard.py", "onboard/diagnostics.py", "onboard/approach_geometry.py", "pointing/export.py",
+          "supervisor/export.py"}
 ATTRIBUTES = {"robot_view", "mj_data", "mj_datas", "mj_model", "current_robot", "current_model", "current_data",
               "judge_success", "get_obs_scene", "object_lifted", "door_open_now", "_env", "env", "task_info",
               "env_states", "body_rootid", "geom_bodyid", "xpos", "xquat"}
@@ -32,7 +33,8 @@ IMPORTS = ("mujoco", "molmo_spaces.tasks", "molmo_spaces.env", "molmo_spaces.uti
 # (file, key): a model file may write this privileged key name because it fills MolmoBot's native input format
 # with the robot's own estimate. Reviewed by hand; keep the list short.
 ALLOWED = {("onboard/skills.py", "object_image_points"): "MolmoBot input format, filled by our pointer"}
-PURE_IMPORTS = ("molmo_spaces.utils.distance_transform_utils",)  # grid A*: an algorithm, no simulator state
+PURE_IMPORTS = ("molmo_spaces.utils.distance_transform_utils",  # grid A*: an algorithm, no simulator state
+                "chain_data.pilot.git_state")  # commit of the code, written into a job's plan.json
 
 
 def model_files(root: Path = ROOT) -> list[Path]:

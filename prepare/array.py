@@ -7,6 +7,8 @@ Steps (chosen per plan, run in this order for each task's houses):
 - `pointing`: `pointing.export` for the task's houses of one dataset -> prepared/pointing/<dataset>/examples_<part>.jsonl.
 - `navdp`: `navdp.export` for the task's houses of one dataset -> prepared/navdp/<dataset>/manifest_<part>.jsonl + one h5
   per chain (chains recorded after the head-depth fix only).
+- `supervisor`: `supervisor.export` for the task's houses of one dataset -> prepared/supervisor/<dataset>/rows_<part>.jsonl
+  + one h5 per chain (successful, retry and door-segment chains).
 
 A task = one dataset and up to `--houses-per-task` of its houses that have chain records. Houses are listed when
 the plan is made, so a plan for datasets that are still being generated is made later: `--after JOBID` submits a
@@ -27,14 +29,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = Path(os.environ.get("PART_BASELINE_ROOT", "/bigtemp/xna8aw/long-horizon-policy-learning/baseline"))
-STEPS = ("setup_maps", "pointing", "navdp")
-PACKAGES = ("prepare", "onboard", "pointing", "chain_data", "navdp")
+STEPS = ("setup_maps", "pointing", "navdp", "supervisor")
+PACKAGES = ("prepare", "onboard", "pointing", "chain_data", "navdp", "supervisor")
 
 WORKER = r'''#!/usr/bin/env bash
 set -euo pipefail
 ulimit -c 0
 source "$BASELINE_REPO/env.sh"
-# prepare, onboard, pointing, chain_data and navdp come from the copy made at submission; the rest (submodules,
+# prepare, onboard, pointing, chain_data, navdp and supervisor come from the copy made at submission; the rest (submodules,
 # navigation_opening) from the worktree.
 export PYTHONPATH="$PREP_RUN/code:$BASELINE_REPO:$BASELINE_REPO/LRL_project:$BASELINE_REPO/MolmoBot/MolmoBot:$PYTHONPATH"
 export PYTHONUNBUFFERED=1 MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=0
@@ -134,6 +136,9 @@ def run(args):
     if "navdp" in record["steps"]:
         subprocess.run(python + ["navdp.export", "--dataset", task["dataset"], "--part", task["part"],
                                  "--houses", *map(str, task["houses"])], check=True)
+    if "supervisor" in record["steps"]:
+        subprocess.run(python + ["supervisor.export", "--dataset", task["dataset"], "--part", task["part"],
+                                 "--houses", *map(str, task["houses"])], check=True)
 
 
 def main():
@@ -142,7 +147,7 @@ def main():
     p = sub.add_parser("plan")
     p.add_argument("--name", required=True)
     p.add_argument("--datasets", nargs="+", required=True)
-    p.add_argument("--steps", nargs="+", default=list(STEPS), choices=STEPS)
+    p.add_argument("--steps", nargs="+", default=["setup_maps", "pointing", "navdp"], choices=STEPS)
     p.add_argument("--houses-per-task", type=int, default=40)
     p.add_argument("--purpose", default="training inputs from recorded chains")
     p.add_argument("--mem", default="8G")
