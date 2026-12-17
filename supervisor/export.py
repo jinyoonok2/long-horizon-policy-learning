@@ -27,7 +27,8 @@ still current, as at run time.
 Visible sign of failure: door, the handle was grasped or the attempt took longer than 95 % of the successful ones
 (778 steps); pick, a lift was tried or longer than 198 steps; driving, the skill's own report (stuck). Other failures
 (the expert's motion planner gave up while the robot stood still) are left out together with their last `FAIL_TAIL`
-steps. Also left out: the last `SWITCH_TAIL` steps before a switch, the steps between "door open" / "object lifted" and
+steps, and so are failed picks with the object more than `RAISED_M` above its start (it may be in the hand: the lift
+test also fails when the object still touches something else). Also left out: the last `SWITCH_TAIL` steps before a switch, the steps between "door open" / "object lifted" and
 the end of the skill, the part of a failed attempt beyond the 95 % length, and attempts ended by GPU memory errors.
 
 The skill report (`report`) is the robot's own status text (class D): driving skills and recovery report, `open` and
@@ -59,6 +60,7 @@ STRIDE, SWITCH_TAIL, FAIL_TAIL = 40, 10, 30
 NEAR_M = 1.5
 P95_STEPS = dict(open=778, pick=198)
 MAX_RECOVERIES, MAX_PREVIOUS = 2, 6
+RAISED_M = 0.01  # the lift test's height
 HANDLE_HELD, LIFT, DONE = 104, 202, 7
 KIND = dict(navigate="pick", approach_object="pick", pick="pick", approach_door="door", open="door")
 REASON = dict(open="door_not_open", pick="object_not_held")
@@ -123,8 +125,9 @@ def skill_runs(runs, poses, estimates) -> list[dict]:
 
 
 def label_chain(phase, poses, opened, lifted, *, success: bool, technical_end: bool, seed: int, rng,
-                stop_at: int | None = None) -> tuple[list[dict], Counter]:
-    """Examples (step, skill, skill_start, previous, report, status, reason, command) and counts of what is left out."""
+                stop_at: int | None = None, rise: dict[int, float] | None = None) -> tuple[list[dict], Counter]:
+    """Examples (step, skill, skill_start, previous, report, status, reason, command) and counts of what is left out.
+    rise: object height above its start (m) at the recorded end of each failed attempt."""
     dropped, rows = Counter(), []
     total = len(phase) if stop_at is None else stop_at
     estimator = PoseEstimator("base", seed=seed)
@@ -174,6 +177,8 @@ def label_chain(phase, poses, opened, lifted, *, success: bool, technical_end: b
                 dropped["technical end"] += 1
             elif (skill == "open" and opened[end_frame]) or (skill == "pick" and lifted[end_frame]):
                 dropped["failed attempt, but door open / object lifted"] += 1
+            elif skill == "pick" and any(abs(step - b) <= 3 and up > RAISED_M for step, up in (rise or {}).items()):
+                dropped["pick failure with the object raised"] += 1
             elif not visible and b - a <= P95_STEPS.get(skill, 0):
                 dropped[f"{skill} failure without a visible sign"] += 1
             else:
@@ -234,7 +239,9 @@ def export_chain(group: str, record: dict, stop_at, out_dir: Path, seed: int) ->
     rows, dropped = label_chain(
         data["phase"], data["poses"], data["opened"], data["lifted"], success=bool(record.get("success")),
         technical_end=chain.get("failure_reason") == "gpu_out_of_memory", seed=house * 100 + trial,
-        rng=np.random.default_rng([seed, house, trial]), stop_at=stop_at)
+        rng=np.random.default_rng([seed, house, trial]), stop_at=stop_at,
+        rise={a["fail_step"]: a["object_rise_m"] for a in chain.get("attempts") or []
+              if a.get("fail_step") is not None and a.get("object_rise_m") is not None})
     queries = {r["step"] for r in rows}
     stored = sorted({s - h for s in queries for h in HISTORY if s >= h})
     images = {}
