@@ -158,10 +158,10 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
 
 ## Next steps
 
-Status (December 14, 2026): phase-1 data is complete (DATASET.md, "Phase-1 data"); steps 1 and 2 are
-done; step 3's export is done and the Molmo2-4B LoRA training is submitted on one A100 80 GB (check run
-`recordings/pointing_smoke_20261214`, then `recordings/pointing_molmo2_4b_lora_20261214`; output under
-`models/pointing/`). Onboard GPU check of December 13 (`evaluations/onboard_smoke_o2_20261213`, level
+Status (December 17, 2026): dataset v1 is frozen (DATASET.md, "Dataset versions"); steps 1 to 3 are done
+(pointing on held-out houses: hit rate 63.5 % before, 81.1 % after training). NavDP is trained (step 5), but on
+held-out houses it beats a straight line to the sub-goal only on curves, so it is compared with plain A* following in
+the simulator before it is used. Step 6: examples are ready, training has not started. Onboard GPU check of December 13 (`evaluations/onboard_smoke_o2_20261213`, level
 O2, 3 train houses): 0 of 3. MolmoBot missed both picks and the rule supervisor still claimed completion;
 in one house MolmoBot pushed a door it was told to pull and the base got stuck behind it.
 

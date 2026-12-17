@@ -1,9 +1,9 @@
 # Dataset guide
 
-Updated December 5, 2026 (America/New_York), branch `baseline`.
+Updated December 17, 2026 (America/New_York), branch `baseline`.
 
-- **Part 1, baseline data (active):** the information policy and the planned data
-  of the baseline version. Nothing has been generated yet.
+- **Part 1, baseline data (active):** the information policy, the dataset versions and
+  the phase-1 data. The current data is **version 1 (v1)**, frozen on December 17, 2026.
 - **Part 2, course-version data (frozen):** the data guide of the CS 6501 version,
   unchanged except for the December 4 cleanup note. This data is read-only input.
 
@@ -91,6 +91,53 @@ separately and never mixed into training inputs of the R models.
    the table above (December 8); depth-sensor noise is still to be set.
 4. Instructions may name the room and the furniture; no-location instructions are a
    separate, harder setting.
+
+## Dataset versions
+
+**v1** is all baseline data as of December 17, 2026: the 13 phase-1 datasets below and the training
+examples made from them. It is frozen: its files are never edited, overwritten or deleted. Later fixes or
+additions (for example more precise door-handle grasps) become **v2**: new folders plus a new version file,
+which may list v1 folders again instead of copying them. Every training run states its dataset version.
+
+- Version file: `$PART_BASELINE_ROOT/versions/v1/` (`version.json`: folders, counts, code commit;
+  `files.tsv.gz`: every file with its size, plus sha256 of the records and example lists).
+- Check that nothing changed: `python -m prepare.version check v1 [--hashes]`.
+- New version: `python -m prepare.version freeze v2 --folders ...`.
+
+| v1 part | Folder | Content |
+| --- | --- | --- |
+| Recorded chains | `datasets/` (13 datasets, see "Phase-1 data") | 4,113 clean successes, 1,076 retry chains, 312 door segments, and the failed chains |
+| Pointing examples | `prepared/pointing` | 321,084 (target visible in 250,107) |
+| NavDP examples | `prepared/navdp`, features in `prepared/navdp_features` | 80,153 from 7,086 chains; 59,014 with the goal in front of the robot are used |
+| Supervisor examples | `prepared/supervisor` | 82,684 from 5,501 chains (train 74,547, calibration 8,137) |
+| Setup maps, standing poses | `prepared/setup_maps`, `prepared/approach` | 4,208 houses |
+
+Trained on v1: `models/pointing/pointing_molmo2_4b_lora_20261214` (Molmo2-4B LoRA) and
+`models/navdp/navdp_pointgoal_front_20261216` (from the public X-NavDP weights).
+
+### Supervisor examples (v1)
+
+Made by `supervisor/export.py` (its module note has all rules; CPU array `recordings/prep_supervisor_20261217`).
+One example is one moment at which the supervisor is asked: instruction, current skill, earlier skills, the skill's
+own report, head images at 6, 3, 1 and 0 s before, both wrist images, joints; answer = status of the skill, failure
+reason, next command, and push/pull at doors.
+
+| Next command | Examples | When |
+| --- | --- | --- |
+| continue | 52,280 | one moment per 4 s while a skill runs |
+| navigate | 7,195 | episode start 5,501, door open 1,583, after a recovery 111 |
+| approach_door / open | 2,359 / 2,359 | near the door / at the standing pose |
+| approach_object / pick | 6,390 / 6,390 | near the object / at the standing pose |
+| finish | 4,389 | object lifted |
+| recover | 1,003 | failure with recoveries left: door not open 495, object not held 407, blocked 101 |
+| stop | 319 | failure after two recoveries of that kind 275, object fell when it was let go 44 |
+
+- Only failures with a visible sign are labelled. Left out: 909 pick and 132 door failures where the expert's motion
+  planner gave up without one, 243 failed picks with the object raised by more than 1 cm (164 of them had passed the
+  visible-sign test), 46 with the door open or the object lifted at that moment, 5 technical ends.
+- Checked against simulator truth: door opening below 70 % at all 598 "door not open" labels.
+- Limits: the expert's failures look different from MolmoBot's, so data from our own system (DAgger) is expected to be
+  needed; successful chains alone have no `recover` or `stop` examples.
 
 ## Planned data
 
