@@ -84,7 +84,7 @@ def answers(skill: str) -> list[str]:
 
 
 def grippers_text(joints: dict) -> str:
-    """Opening of both grippers in cm (both fingers; 10 = fully open); `joints[name]` holds the finger positions (m)."""
+    """Opening of both grippers in cm (both fingers; fully open is 10 to 12); `joints[name]` holds the finger positions (m)."""
     return ", ".join(f"{name.replace('_', ' ')} {100 * float(abs(joints[name][0]) + abs(joints[name][1])):.1f} cm open"
                      for name in GRIPPERS)
 
