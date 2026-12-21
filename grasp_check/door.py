@@ -71,7 +71,7 @@ def signals(h5: Path) -> dict | None:
                 extent=np.array(door[0]["handle_extents"], dtype=float), side=np.array(side))
 
 
-def extract(args):
+def extract(args, signals=signals):
     from supervisor.export import chains
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
@@ -89,10 +89,10 @@ def extract(args):
         for name, value in data.items():
             arrays[f"{key}|{name}"] = value
         rows.append(dict(chain=key, group=group, success=bool(record.get("success")), push=record.get("door_push"),
-                         h5=record["h5_path"], stop_at=stop_at))
+                         object=record.get("pickup_obj_name"), h5=record["h5_path"], stop_at=stop_at))
     np.savez_compressed(out / f"{part}.npz", **arrays)
     (out / f"{part}.json").write_text(json.dumps(dict(rows=rows, errors=errors)) + "\n")
-    print(part, len(rows), "door chains,", len(errors), "errors", flush=True)
+    print(part, len(rows), "chains,", len(errors), "errors", flush=True)
 
 
 def fill(touch: np.ndarray, longest: int = 3) -> np.ndarray:
@@ -171,7 +171,7 @@ def report(args):
     print(json.dumps(summary, indent=1))
 
 
-def main():
+def main(extract=extract, report=report):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("extract")
