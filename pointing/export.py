@@ -33,7 +33,9 @@ def object_query(instruction: str) -> str | None:
 
 
 def chain_records(dataset: Path, houses=None):
-    for path in sorted(dataset.glob("house_*/chain_records/house_*/trial_*.json")):
+    folders = [dataset / f"house_{h}" for h in houses] if houses else [dataset]  # named houses: no search of the rest
+    pattern = "chain_records/house_*/trial_*.json" if houses else "house_*/chain_records/house_*/trial_*.json"
+    for path in sorted(p for folder in folders for p in folder.glob(pattern)):
         record = json.loads(path.read_text())
         if houses and record["house_index"] not in houses:
             continue
