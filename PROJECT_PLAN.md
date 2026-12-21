@@ -158,12 +158,15 @@ O1 + simulator target points and push/pull (MolmoBot benchmark conditions);
 
 ## Next steps
 
-Status (December 17, 2026): dataset v1 is frozen (DATASET.md, "Dataset versions"); steps 1 to 3 are done
-(pointing on held-out houses: hit rate 63.5 % before, 81.1 % after training). NavDP is trained (step 5), but on
-held-out houses it beats a straight line to the sub-goal only on curves, so it is compared with plain A* following in
-the simulator before it is used. Step 6: examples are ready, training has not started. Onboard GPU check of December 13 (`evaluations/onboard_smoke_o2_20261213`, level
-O2, 3 train houses): 0 of 3. MolmoBot missed both picks and the rule supervisor still claimed completion;
-in one house MolmoBot pushed a door it was told to pull and the base got stuck behind it.
+Status (December 21, 2026): dataset v1 is frozen (DATASET.md, "Dataset versions"). All three learned parts are trained:
+pointing (hit rate 63.5 % before, 81.1 % after), NavDP (beats a straight line to the sub-goal only on curves) and the
+supervisor (recorded MolmoBot runs in held-out houses: sees 84 % of opened doors and 62 % of lifts; 6.5 % and 1.5 % false).
+They are connected to the robot since December 21: `supervisor/serve.py` and `pointing/serve.py` are local model servers,
+`onboard/supervision.py` and `onboard/pointers.py` ask them, `onboard/local_path.py` is NavDP as an optional driver
+(default: straight to the A* sub-goals), `onboard/checks.py` is the robot's own check after a pick, and
+`onboard/evaluate.py` runs many houses and prints the table. Not run with MolmoBot yet: next is the closed-loop evaluation
+at level R, first the 3 train houses of December 13 (then 0 of 3 at level O2), then 100 val houses with a closed door on the
+way. The perturbed start of decision 6 is not defined in this version's code, so the first evaluation uses the normal start.
 
 1. Head depth fix: GPU smoke, then resubmit waves 2-8 (decision 10).
 2. Setup maps for all chain houses (`onboard/setup_map.py`, CPU Slurm array).

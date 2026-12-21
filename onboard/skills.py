@@ -11,8 +11,8 @@ joint deltas and grippers absolute, as MolmoBot's command modes.
 - Navigate: release, arms home, A* on the setup map from the pose estimate, sub-goal follower that stops for
   obstacles in head depth. A doorway with a leaf (state unknown in the map) is crossed straight along its normal:
   stop 0.8 m before the crossing, look whether it is passable, then drive through. Turns in place only with room
-  to turn; obstacles it runs into go into its map; no progress -> `stuck`. NavDP replaces the follower once
-  trained.
+  to turn; obstacles it runs into go into its map; no progress -> `stuck`. With a local driver (`onboard.local_path`,
+  NavDP) the way to a plain sub-goal comes from its path instead of the straight line; doorways stay as they are.
 - Approach: find the target with a pointer, place it in 3D with head depth, drive to the standing pose measured
   at the chain hand-overs (`prepared/approach/geometry.json`), re-measuring while the target is in view.
 - MolmoBotSkill: pretrained MolmoBot with its own prompts ("Pull the door open" / "Push the door open" with our
@@ -138,19 +138,42 @@ class Navigate:
     STUCK_WINDOW, STUCK_MOVE_M, STUCK_TURN_RAD = 40, 0.03, 0.03
     DOOR_BAND_M, MIN_HITS = 0.25, 30
 
-    def __init__(self, planner, body, goal_fn, *, obstacle_m: float = 0.45, spacing_m: float = 0.75):
-        self.planner, self.body, self.goal_fn = planner, body, goal_fn
+    LOCAL_EVERY, LOCAL_AHEAD_M, LOCAL_MIN_M = 5, 0.4, 0.5  # local driver: new path every 5 steps, aim 0.4 m along it
+
+    def __init__(self, planner, body, goal_fn, *, obstacle_m: float = 0.45, spacing_m: float = 0.75, local=None):
+        self.planner, self.body, self.goal_fn, self.local = planner, body, goal_fn, local
         self.obstacle_m, self.spacing_m = obstacle_m, spacing_m
         self.doorways = planner.leafed_doorways()
 
     def activate(self, obs):
         self.homing, self.points, self.index = Homing(self.body), None, 0
         self.recent, self.escape_left, self.held_by_door = [], self.ESCAPE_STEPS, False
+        self.local_path, self.local_age, self.local_index = None, 0, -1
         self.state = dict(arrived=False, door_closed=None, blocked_steps=0, no_path=False, replans=0, stuck=False,
-                          escapes=0, obstacles_added=0, arms_blocked=False)
+                          escapes=0, obstacles_added=0, arms_blocked=False, local_steps=0)
 
     def status(self):
         return dict(self.state)
+
+    def _local_target(self, obs, pose, target):
+        """Where to drive now on the way to a plain sub-goal: the point `LOCAL_AHEAD_M` along the local driver's path (map
+        frame), or the sub-goal itself (no driver, sub-goal near, or not in front: NavDP saw forward driving only)."""
+        goal = pc.to_base(np.asarray([target[:2]]), pose)[0]
+        distance = float(np.hypot(*goal))
+        if self.local is None or distance < self.LOCAL_MIN_M or goal[0] < 0.5 * distance:
+            self.local_path = None
+            return target
+        if self.local_path is None or self.local_index != self.index or self.local_age >= self.LOCAL_EVERY:
+            self.local_path = pc.to_map(self.local.path(obs, goal), pose)
+            self.local_age, self.local_index = 0, self.index
+        self.local_age += 1
+        reach = np.linalg.norm(self.local_path - pose[:2], axis=1)
+        nearest = int(np.argmin(reach))
+        ahead = np.nonzero(reach[nearest:] >= self.LOCAL_AHEAD_M)[0]
+        if not len(ahead):  # a path that hardly moves gives no direction
+            return target
+        self.state["local_steps"] += 1
+        return self.local_path[nearest + ahead[0]]
 
     def _door_frame(self, index):
         door = self.doorways[index]
@@ -300,7 +323,9 @@ class Navigate:
         if self.index >= len(self.points):
             self.state["arrived"] = bool(np.linalg.norm(self.goal[:2] - pose[:2]) < self.ARRIVE_M)
             return hold()
-        target = self.points[self.index][0]
+        target, check, _ = self.points[self.index]
+        if check is None and (self.index == 0 or self.points[self.index - 1][1] is None):  # not at or through a doorway
+            target = self._local_target(obs, pose, target)
         step = self._guard_turn(pose, planar_step(pose, target), target)
         if np.hypot(*step[:2]) > 0:
             direction = pc.to_base(np.asarray([pose[:2] + step[:2]]), pose)[0]
@@ -368,8 +393,11 @@ class DoorStand:
 
 
 class Approach:
-    """status: found, target_map (x y z), at_pose, scanned_rad. `rule_fn()` gives the standing rule now (for doors
-    it depends on the push/pull attempt); `normal_fn(target_xy)` gives the doorway normal from the setup map."""
+    """status: found, target_map (x y z), at_pose, scanned_rad, stalled (no nearer to the standing pose for
+    `STALL_STEPS`). `rule_fn()` gives the standing rule now (for doors it depends on push or pull, which the supervisor may
+    change on the way); `normal_fn(target_xy)` gives the doorway normal from the setup map."""
+
+    STALL_STEPS, STALL_M, STALL_RAD = 60, 0.02, 0.03
 
     def __init__(self, pointer, query: str, rule_fn, body, *, normal_fn=None, remeasure: int = 10):
         self.pointer, self.query, self.rule_fn, self.body = pointer, query, rule_fn, body
@@ -381,7 +409,9 @@ class Approach:
         self.rule = self.rule_fn()
         self.target, self.steps, self.scanned, self.homing = None, 0, 0.0, Homing(self.body)
         self.anchor = None  # robot pose when the target was first seen: fixes the side of the standing pose
-        self.state = dict(found=False, target_map=None, at_pose=False, scanned_rad=0.0, arms_blocked=False)
+        self.nearest, self.since_nearer = (np.inf, np.inf), 0
+        self.state = dict(found=False, target_map=None, at_pose=False, scanned_rad=0.0, arms_blocked=False,
+                          stalled=False)
 
     def status(self):
         return dict(self.state)
@@ -417,12 +447,16 @@ class Approach:
             self.anchor = np.asarray(pose, dtype=float).copy()
         normal = None if self.normal_fn is None else self.normal_fn(self.target[:2])
         self.state.update(found=True, target_map=self.target.tolist())
+        rule = self.rule_fn()
+        if rule is not self.rule:  # push/pull changed: another standing pose
+            self.rule, self.nearest, self.since_nearer = rule, (np.inf, np.inf), 0
         goal = self.rule.pose(self.target, self.anchor, normal)
         self.state["goal"] = goal.tolist()
         if self.rule.reached(goal, self.target, pose):
-            self.state["at_pose"] = True
+            self.state.update(at_pose=True, stalled=False)
             return hold()
         self.state["at_pose"] = False
+        self._watch_progress(np.linalg.norm(goal[:2] - pose[:2]), abs(wrap(goal[2] - pose[2])))
         far = np.linalg.norm(goal[:2] - pose[:2]) > 1.0  # short moves: holonomic, no turning around
         step = planar_step(pose, goal[:2], goal[2], face_motion=far, speed=MAX_STEP_M if far else 0.03)
         toward = pc.to_base(np.asarray([pose[:2] + step[:2]]), pose)[0]
@@ -430,6 +464,14 @@ class Approach:
                 obs, 0.2, half_width_m=0.3, direction=toward):
             return {"base": np.array([0.0, 0.0, step[2]])}
         return {"base": step}
+
+    def _watch_progress(self, distance, angle):
+        near_d, near_a = self.nearest
+        if distance < near_d - self.STALL_M or angle < near_a - self.STALL_RAD:
+            self.nearest, self.since_nearer = (min(near_d, distance), min(near_a, angle)), 0
+        else:
+            self.since_nearer += 1
+        self.state["stalled"] = self.since_nearer >= self.STALL_STEPS
 
     def cancel(self):
         pass

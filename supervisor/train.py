@@ -107,10 +107,14 @@ def scores(rows: list[dict], lines: list[str]) -> dict:
     return out
 
 
+def encode_messages(processor, messages: list[dict]):
+    return processor.apply_chat_template(messages, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+                                         return_dict=True, return_tensors="pt")
+
+
 def encode(processor, row: dict, with_answer: bool) -> dict:
     import torch
-    inputs = processor.apply_chat_template(messages_of(row), tokenize=True, add_generation_prompt=True,
-                                           enable_thinking=False, return_dict=True, return_tensors="pt")
+    inputs = encode_messages(processor, messages_of(row))
     if not with_answer:
         return dict(inputs)
     target = processor.tokenizer(answer_of(row) + processor.tokenizer.eos_token, add_special_tokens=False,
@@ -141,31 +145,38 @@ def to(batch: dict, device) -> dict:
     return {k: v.to(device) if hasattr(v, "to") else v for k, v in batch.items()}
 
 
-def choose_lines(model, processor, rows: list[dict]) -> list[str]:
-    """One valid answer line per row (greedy, only tokens that continue a valid answer)."""
-    import torch
+def answer_tokens(processor) -> dict[str, list[list[int]]]:
     tokenizer, end = processor.tokenizer, processor.tokenizer.eos_token_id
-    allowed = {s: [tokenizer(a, add_special_tokens=False)["input_ids"] + [end] for a in prompt.answers(s)]
-               for s in prompt.SKILLS}
-    lines = []
-    with torch.inference_mode():
-        for row, batch in zip(rows, ahead(lambda r: encode(processor, r, False), rows)):
-            start, options = batch["input_ids"].shape[1], allowed[row["skill"]]
-
-            def next_tokens(_, ids):
-                done = ids[start:].tolist()
-                found = {o[len(done)] for o in options if len(o) > len(done) and o[:len(done)] == done}
-                return sorted(found) or [end]
-
-            out = model.generate(**to(batch, model.device), max_new_tokens=max(map(len, options)), do_sample=False,
-                                 use_cache=True, prefix_allowed_tokens_fn=next_tokens, pad_token_id=end)
-            lines.append(tokenizer.decode(out[0, start:], skip_special_tokens=True).strip())
-    return lines
+    return {s: [tokenizer(a, add_special_tokens=False)["input_ids"] + [end] for a in prompt.answers(s)]
+            for s in prompt.SKILLS}
 
 
-def load_model(args, device):
+def choose_line(model, processor, batch, options: list[list[int]]) -> str:
+    """The valid answer line the model picks (greedy, only tokens that continue one of `options`)."""
     import torch
-    from peft import LoraConfig, get_peft_model
+    start, end = batch["input_ids"].shape[1], processor.tokenizer.eos_token_id
+
+    def next_tokens(_, ids):
+        done = ids[start:].tolist()
+        found = {o[len(done)] for o in options if len(o) > len(done) and o[:len(done)] == done}
+        return sorted(found) or [end]
+
+    with torch.inference_mode():
+        out = model.generate(**to(batch, model.device), max_new_tokens=max(map(len, options)), do_sample=False,
+                             use_cache=True, prefix_allowed_tokens_fn=next_tokens, pad_token_id=end)
+    return processor.tokenizer.decode(out[0, start:], skip_special_tokens=True).strip()
+
+
+def choose_lines(model, processor, rows: list[dict]) -> list[str]:
+    """One valid answer line per row."""
+    allowed = answer_tokens(processor)
+    return [choose_line(model, processor, batch, allowed[row["skill"]])
+            for row, batch in zip(rows, ahead(lambda r: encode(processor, r, False), rows))]
+
+
+def load_base(device):
+    """The public Qwen3.5-9B (pinned revision) and its processor."""
+    import torch
     from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
     if device == "cuda":  # never fall back to the slow linear-attention path silently
         from transformers.models.qwen3_5 import modeling_qwen3_5
@@ -173,8 +184,14 @@ def load_model(args, device):
         if not any(getattr(c.cell_contents, "__module__", "").startswith("fla.") for c in closure):
             raise RuntimeError("accelerated linear-attention kernel is not active")
     processor = AutoProcessor.from_pretrained(MODEL, local_files_only=True)
-    model = Qwen3_5ForConditionalGeneration.from_pretrained(MODEL, local_files_only=True, dtype=torch.bfloat16,
-                                                          device_map={"": device}, attn_implementation="sdpa")
+    return processor, Qwen3_5ForConditionalGeneration.from_pretrained(
+        MODEL, local_files_only=True, dtype=torch.bfloat16, device_map={"": device}, attn_implementation="sdpa")
+
+
+def load_model(args, device):
+    import torch
+    from peft import LoraConfig, get_peft_model
+    processor, model = load_base(device)
     names = [n for n, m in model.named_modules() if isinstance(m, torch.nn.Linear) and "language_model" in n
              and n.rsplit(".", 1)[-1] in LORA_TARGETS]
     model = get_peft_model(model, LoraConfig(r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.05, bias="none",

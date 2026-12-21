@@ -87,7 +87,7 @@ def apply_overrides(config, overrides):
             setattr(target, name, tuple(value) if isinstance(value, list) else value)
 
 
-def make_config(houses, samples_per_house, output, seed=0, overrides=None):
+def make_config(houses, samples_per_house, output, seed=0, overrides=None, split="train"):
     from chain_data.config import NavDoorPickChainConfig
 
     config_fields = [o for o in overrides or [] if not o.startswith(("policy.", "sampler."))]
@@ -96,7 +96,7 @@ def make_config(houses, samples_per_house, output, seed=0, overrides=None):
     config.task_sampler_config.samples_per_house = samples_per_house
     config.num_workers = 1
     config.seed = seed
-    config.data_split = "train"
+    config.data_split = split  # recorded data comes from train; val is for evaluation only
     config.output_dir = Path(output)
     apply_overrides(config, [o for o in overrides or [] if o.startswith(("policy.", "sampler."))])
     return config

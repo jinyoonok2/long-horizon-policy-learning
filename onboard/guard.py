@@ -34,6 +34,7 @@ IMPORTS = ("mujoco", "molmo_spaces.tasks", "molmo_spaces.env", "molmo_spaces.uti
 # with the robot's own estimate. Reviewed by hand; keep the list short.
 ALLOWED = {("onboard/skills.py", "object_image_points"): "MolmoBot input format, filled by our pointer"}
 PURE_IMPORTS = ("molmo_spaces.utils.distance_transform_utils",  # grid A*: an algorithm, no simulator state
+                "navigation_opening.navdp_training.model.load",  # the NavDP network, no simulator state
                 "chain_data.pilot.git_state")  # commit of the code, written into a job's plan.json
 
 
