@@ -7,10 +7,12 @@ test of every supervisor, and can be added to its training. Not part of dataset 
 
 Source: the course chain, door and correction episodes and the chain / pick evaluations (`SOURCES`), all in procthor
 train or official pick-demo houses, never the 100 evaluation houses. Only `open` and `pick` moments are used; driving
-was scripted there. Labels come from the course's hindsight rules (`long_horizon.dataset.labels`): door open / object
-lifted = succeeded; no progress for 150 steps (door) or 400 steps without a lift (pick) = failed; unclear moments are
-dropped. Instructions are rewritten in our form (push or pull is never named); rooms, and objects of door-only runs,
-are drawn from v1 instructions.
+was scripted there. Door labels come from the course's hindsight rules (`long_horizon.dataset.labels`): door open =
+succeeded; no progress for 150 steps = failed; unclear moments are dropped. Pick labels are our own (`pick_statuses`):
+the course's `picked` flag needs a contact at that very instant and missed 101 of 117 held moments (December 20), so
+MolmoBot's own success test decides where it was recorded, and raised objects without it are dropped. Instructions
+are rewritten in our form (push or pull is never named); rooms, and objects of door-only runs, are drawn from v1
+instructions.
 
 Split by house: `calibration` = the course's development houses and 20 % of the others.
 
@@ -26,7 +28,7 @@ import re
 
 import numpy as np
 
-from supervisor.export import CAMERAS, HISTORY, IMAGE_SIZE, JOINTS, MAX_PREVIOUS, MAX_RECOVERIES, STRIDE
+from supervisor.export import CAMERAS, HISTORY, IMAGE_SIZE, JOINTS, MAX_PREVIOUS, MAX_RECOVERIES, RAISED_M, STRIDE
 
 STORE = Path(os.environ.get("PART_BASELINE_ROOT", "/bigtemp/xna8aw/long-horizon-policy-learning/baseline"))
 COURSE = Path("/bigtemp/xna8aw/long-horizon-policy-learning")
@@ -40,6 +42,7 @@ SOURCES = {
 }
 SKILL_NAMES = {"navigate": ("navigate", "approach_door"), "traverse": ("navigate", "approach_object")}
 MAX_FAILED, MAX_SUCCEEDED, GAP = 3, 2, 30
+PICK_YOUNG, PICK_GIVE_UP = 250, 400  # actions, as in the course's rules
 
 
 def episodes(source: str) -> list[Path]:
@@ -78,6 +81,24 @@ def choose(moments: list[tuple[int, int, str]], rng) -> list[int]:
     return kept
 
 
+def pick_statuses(states: list[dict], steps: list[int]) -> list[str | None]:
+    """Status of every moment of one pick attempt; None = unclear, not used. steps: actions since the attempt began."""
+    judged = all("molmobot_success" in s for s in states)
+    held = [bool(s["molmobot_success"] if judged else s["picked"]) for s in states]
+    out = []
+    for i, (s, step) in enumerate(zip(states, steps)):
+        raised = (s["object_lift_m"] or 0) >= RAISED_M
+        if held[i]:  # not a single blink of the test
+            out.append("succeeded" if not judged or any(held[max(0, i - 1):i]) or any(held[i + 1:i + 2]) else None)
+        elif raised and not judged:
+            out.append(None)
+        elif step < PICK_YOUNG or any(held[i:]) and not raised:
+            out.append("in_progress")
+        else:
+            out.append("failed" if step >= PICK_GIVE_UP and not raised else None)
+    return out
+
+
 def export_episode(folder: Path, source: str, out_dir: Path, instructions: list[str], development: set[str]) -> list[dict]:
     import cv2
     import h5py
@@ -97,10 +118,21 @@ def export_episode(folder: Path, source: str, out_dir: Path, instructions: list[
     said = re.search(r"pick up the (.+)$", receipt.get("pick_instruction") or queries[0]["packet"]["instruction"], re.I)
     instruction = f"Open the door to the {sample[1]} and pick up the {said[1] if said else sample[2]}"
     direction = re.match(r"(push|pull)", receipt.get("door_instruction") or queries[0]["packet"]["instruction"], re.I)
-    attempts = {}
+    attempts, picks = {}, {}
+    for i, query in enumerate(queries):
+        if query["meta"]["skill"] == "pick":
+            picks.setdefault(query["meta"]["activation"], []).append(i)
+    state_at, pick_status = {t["action_count"]: t for t in truth}, {}  # truth can be denser than the questions
+    for found in picks.values():
+        pick_status.update(zip(found, pick_statuses(
+            [state_at[queries[i]["meta"]["action_count"]] for i in found], [queries[i]["meta"]["skill_actions"] for i in found])))
     for i, (query, (command, _)) in enumerate(zip(queries, labels)):
         meta = query["meta"]
-        if command is None or meta["skill"] not in ("open", "pick"):
+        if meta["skill"] == "pick":
+            if pick_status[i] is not None:
+                attempts.setdefault(meta["activation"], []).append((i, meta["action_count"], pick_status[i]))
+            continue
+        if command is None or meta["skill"] != "open":
             continue
         status = {"continue": "in_progress", "finish": "succeeded", "traverse": "succeeded"}.get(command, "failed")
         attempts.setdefault(meta["activation"], []).append((i, meta["action_count"], status))
@@ -156,13 +188,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--parts", type=int, default=1)
     parser.add_argument("--part", type=int, default=0)
+    parser.add_argument("--sources", nargs="+", choices=tuple(SOURCES), default=tuple(SOURCES))
+    parser.add_argument("--output", help="default prepared/supervisor_molmobot")
     parser.add_argument("--limit", type=int, help="episodes per source (check)")
     args = parser.parse_args()
     instructions = sorted({r["instruction"] for r in load_rows() if r["split"] == "train"
                            and re.match(r"Open the door to the .+? and pick up the ", r["instruction"])})
     development = development_houses()
-    for source in SOURCES:
-        out_dir = STORE / "prepared/supervisor_molmobot" / source
+    for source in args.sources:
+        out_dir = Path(args.output or STORE / "prepared/supervisor_molmobot") / source
         out_dir.mkdir(parents=True, exist_ok=True)
         rows, errors, used = [], [], 0
         for folder in episodes(source)[args.part::args.parts][:args.limit]:
