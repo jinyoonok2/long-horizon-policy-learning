@@ -172,7 +172,19 @@ def summarize(output: Path) -> dict:
                 technical=[(o["house"], o["note"]) for o in technical],
                 minutes_per_episode=round(float(np.mean([r["seconds"] for r in records.values()])) / 60, 1) if records else None,
                 actions_per_episode=round(float(np.mean([r["result"]["actions"] for r in records.values()]))) if records else None,
-                rows=rows)
+                handovers=handover_errors(records.values()), rows=rows)
+
+
+def handover_errors(records) -> dict:
+    """Median errors where the robot stood when an open or pick began (records only; see onboard.rollout)."""
+    out = {}
+    for skill in ("open", "pick"):
+        rows = [h for r in records for h in r.get("handovers") or [] if h.get("skill") == skill and "distance_error_m" in h]
+        if rows:
+            out[skill] = dict(n=len(rows), **{f"median_abs_{k}": round(float(np.median(
+                [abs(h[k]) for h in rows if h.get(k) is not None] or [np.nan])), 3)
+                for k in ("distance_error_m", "facing_error_rad", "target_error_m")})
+    return out
 
 
 def summary(args):
@@ -194,7 +206,9 @@ def check():
     real = subprocess
     good = dict(result=dict(status="claimed_complete", reason="supervisor_claimed_complete", claimed_complete=True, actions=10,
                             activations=dict(open=1, pick=1)), seconds=60, door_tries=["push"], door_is_pushed=True,
-                score=dict(success=True, door_ever_open=True, entered_target_room=True, lifted_ever=True))
+                score=dict(success=True, door_ever_open=True, entered_target_room=True, lifted_ever=True),
+                handovers=[dict(skill="open", distance_error_m=0.05, facing_error_rad=-0.1, target_error_m=0.02),
+                           dict(skill="pick", distance_error_m=-0.2, facing_error_rad=0.3, target_error_m=None)])
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / "eval"
         plan(argparse.Namespace(output=output, houses=list(range(10, 20)), seed=0, pool=0, purpose="check", split="val", n=4,
@@ -222,6 +236,9 @@ def check():
         result = summarize(output)
         assert result["counted"] == 4 and result["passed_over"] == 1 and [t[0] for t in result["technical"]] == [13], result
         assert result["table"]["success"].startswith("3/4") and sorted(result["rows"]) == [10, 12, 14], result
+        assert result["handovers"]["open"] == dict(n=3, median_abs_distance_error_m=0.05, median_abs_facing_error_rad=0.1,
+                                                   median_abs_target_error_m=0.02), result["handovers"]
+        assert result["handovers"]["pick"]["median_abs_distance_error_m"] == 0.2, result["handovers"]
     print("evaluate check passed")
 
 

@@ -147,6 +147,11 @@ class NavDoorPickTask(NavToDoorOpeningTask):
     def door_open_now(self) -> bool:
         return bool(self.has_door and DoorOpeningTask.judge_success(self))
 
+    def pickup_position(self) -> np.ndarray:
+        """World position of the object to pick (simulator truth: scoring and records only)."""
+        return np.asarray(MlSpacesObject(data=self._env.mj_datas[0], object_name=self.config.task_config.pickup_obj_name)
+                          .position, dtype=float)
+
     def object_lifted(self) -> bool:
         """MolmoBot's pick success: the object touches only the robot and is lifted >= threshold."""
         data = self._env.mj_datas[0]

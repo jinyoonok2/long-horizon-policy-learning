@@ -11,6 +11,8 @@ MolmoBot's 10 Hz. Per episode the rollout
 
 Outputs per episode in `onboard/house_<n>/`: `episode_<seed>.json` (runtime result, events, skill status, answers),
 `episode_<seed>_truth.npz` (true and estimated pose per step; scoring only) and `onboard.recorder`'s videos and signals.
+`handovers` in the record: where the robot stood when each open or pick began, against the true handle or object (how far
+off the standing distance, how far from facing it, how far the robot's own target estimate was off); records only.
 
     python -m onboard.rollout cpu --house 1185 --level O1 --max-actions 400   # CPU plumbing check, no MolmoBot
     python -m onboard.rollout plan --name onboard_smoke_20261208 --houses 1185 1126 --level O2 [--submit]
@@ -165,7 +167,7 @@ def run_episode(task, molmobot, *, house: int, split: str, seed: int, level: str
         spec = dataclasses.replace(spec, total_actions=max_actions)
     factories = system.factories()
     last = dict(raw=unbatch(raw))
-    truth, statuses, states, seconds = [], [], [], Counter()
+    truth, statuses, states, seconds, handovers = [], [], [], Counter(), []
     uses_door = bool(getattr(task, "uses_door", False))
     recorder = None if output is None else Recorder(output, f"episode_{seed}")
     if recorder is not None:
@@ -173,6 +175,9 @@ def run_episode(task, molmobot, *, house: int, split: str, seed: int, level: str
 
     def advance(action, skill):
         began = time.time()
+        if skill in ("open", "pick") and skill != last.get("skill"):  # records only, never fed back
+            handovers.append(_attempt(lambda: _handover(task, system, skill, len(truth), last["raw"], statuses)))
+        last["skill"] = skill
         command = dict(action)
         if "base" in command:
             command["base"] = sensors.base_command(command["base"], last["raw"])
@@ -226,7 +231,8 @@ def run_episode(task, molmobot, *, house: int, split: str, seed: int, level: str
                   dropped_keys=sorted(sensors.dropped), score=score, result=_plain(result),
                   door_tries=list(system.door_tries), door_checks=_plain(system.door_checks),
                   pick_checks=_plain(system.pick_checks), final_check=_plain(final_check),
-                  answers=_plain(getattr(boss, "answers", None)), truth_states=states, statuses=statuses)
+                  answers=_plain(getattr(boss, "answers", None)), truth_states=states, statuses=statuses,
+                  handovers=_plain(handovers))
     if output is not None:
         output.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(output / f"episode_{seed}_truth.npz", pose_true_and_estimate=np.asarray(truth))
@@ -241,6 +247,26 @@ def _attempt(call):
         return call()
     except Exception as error:
         return dict(error=repr(error))
+
+
+def _handover(task, system, skill, step, raw, statuses) -> dict:
+    """Records only: the robot's true pose as an open or pick begins, against the simulator's handle or object."""
+    pose = np.asarray(xyyaw(raw["robot_base_pose"]), dtype=float)
+    approach = next((s["status"] for s in reversed(statuses) if s["skill"].startswith("approach")), {})
+    estimate = approach.get("target_map")
+    entry = dict(step=step, skill=skill, pose_true=pose.round(4).tolist(), target_estimate=estimate)
+    target = task.get_door_handle_position() if skill == "open" else task.pickup_position()
+    if target is None:
+        return entry
+    target = np.asarray(target, dtype=float)
+    rule = system.door_rule() if skill == "open" else system.stand_rules["pick"]
+    d = target[:2] - pose[:2]
+    entry.update(target_true=target.round(4).tolist(), distance_m=round(float(np.hypot(*d)), 4),
+                 distance_error_m=round(float(np.hypot(*d) - rule.distance_m), 4),
+                 facing_error_rad=round(float(np.arctan2(np.sin(np.arctan2(d[1], d[0]) - pose[2]),
+                                                         np.cos(np.arctan2(d[1], d[0]) - pose[2]))), 4),
+                 target_error_m=None if estimate is None else round(float(np.linalg.norm(np.asarray(estimate)[:2] - target[:2])), 4))
+    return entry
 
 
 def _entered(planner, task, truth) -> bool | None:
