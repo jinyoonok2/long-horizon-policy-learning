@@ -136,6 +136,26 @@ class SetupMapPlanner:
             return None
         return sm.cell_to_world(self.setup, np.asarray(waypoints, float))
 
+    def free_side(self, target_xy, robot_xy, distance_m: float, *, min_clearance_m: float = 0.2,
+                  wanted_clearance_m: float = 0.35, max_gap_m: float = 0.3, step_deg: int = 15):
+        """Where to stand `distance_m` from a target: the point around it that is free on the map and nearest to drive to,
+        or None. (House 10: the cup's side facing the robot is the table itself.)"""
+        best = None
+        for a in np.radians(np.arange(0, 360, step_deg)):
+            point = np.asarray(target_xy, float)[:2] + distance_m * np.array([np.cos(a), np.sin(a)])
+            clearance = self.clearance(point)
+            direct = float(np.linalg.norm(point - np.asarray(robot_xy, float)[:2]))
+            if clearance < min_clearance_m or (best is not None and direct >= best[0]):
+                continue
+            path = self.plan(robot_xy, point)
+            if path is None or np.linalg.norm(path[-1] - point) > max_gap_m:
+                continue
+            cost = (max(direct, float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum()))
+                    + 3.0 * max(0.0, wanted_clearance_m - clearance))
+            if best is None or cost < best[0]:
+                best = (cost, point)
+        return None if best is None else best[1]
+
     def room_at(self, xy) -> str | None:
         r, c = sm.world_to_cell(self.setup, xy)[0]
         if not (0 <= r < self.free.shape[0] and 0 <= c < self.free.shape[1]):

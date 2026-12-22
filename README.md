@@ -7,7 +7,7 @@ and the project store:
 
 | Version | Scope | Code | Data | Status |
 | --- | --- | --- | --- | --- |
-| **Baseline** (this branch) | Multitask long-horizon chains; models use only realistic information; baseline for Yan's paper | Branch `baseline`, checkout `workspaces/baseline` | `baseline/` space in the project store | Design stage |
+| **Baseline** (this branch) | Multitask long-horizon chains; models use only realistic information; baseline for Yan's paper | Branch `baseline`, checkout `workspaces/baseline` | `baseline/` space in the project store | Dataset v1 frozen; pointing, NavDP and supervisor trained and connected; closed-loop evaluation next |
 | **Course** (CS 6501) | Navigate → open door (→ traverse → pick), Qwen3.5-4B supervisor, oracle-assisted | Tag `course-final` on branch `long-horizon-framework` (no local checkout) | Store `datasets/`, `artifacts/`, `models/` (read-only now) | Completed December 4, 2026 |
 
 Start here:
@@ -24,7 +24,11 @@ source env.sh          # exports PART_BASELINE_ROOT
 ```
 
 The workspace path is a link to
-`/bigtemp/xna8aw/long-horizon-policy-learning/workspaces/baseline`. The course
+`/bigtemp/xna8aw/long-horizon-policy-learning/workspaces/baseline`. While `/bigtemp` is
+read-only (since December 20, 2026) the working copy is
+`/p/liverobotics/xna8aw/long-horizon-policy-learning/workspaces/baseline`: use
+`source env_lab.sh` there (new outputs go to the lab folder; environments, public
+weights and simulator assets are still read from `/bigtemp`). The course
 version has no local checkout; check out tag `course-final` to run it. Large data,
 models, environments and caches stay in the project store
 `/bigtemp/xna8aw/long-horizon-policy-learning` and are shared by both versions.

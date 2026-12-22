@@ -41,31 +41,29 @@ TASK = TaskSpec(
         "succeeded. You are asked at a fixed rate, not because anything was detected."),
     skills=(
         SkillSpec(NAVIGATE, "arms home, then drive through the house to the next doorway or the target room", 1500),
-        SkillSpec(APPROACH_DOOR, "find the door handle and stand where door opening starts", 400),
+        SkillSpec(APPROACH_DOOR, "find the door handle and stand where door opening starts", 600),
         SkillSpec(OPEN, "grasp the handle and open the door", 500, 3),
-        SkillSpec(RECOVER, "open the grippers, back off and bring the arms home", 150, 3),
-        SkillSpec(APPROACH_OBJECT, "find the object and stand where picking starts", 400),
+        SkillSpec(RECOVER, "open the grippers, back off and bring the arms home", 150, 5),
+        SkillSpec(APPROACH_OBJECT, "find the object and stand where picking starts", 600),
         SkillSpec(PICK, "grasp the object and lift it", 450, 2),
     ),
     transitions={IDLE: (NAVIGATE, APPROACH_OBJECT, STOP),
                  NAVIGATE: (APPROACH_DOOR, APPROACH_OBJECT, RECOVER, STOP),
-                 APPROACH_DOOR: (OPEN, NAVIGATE, STOP),
+                 APPROACH_DOOR: (OPEN, NAVIGATE, RECOVER, STOP),
                  OPEN: (NAVIGATE, RECOVER, STOP),
                  RECOVER: (APPROACH_DOOR, APPROACH_OBJECT, NAVIGATE, STOP),
-                 APPROACH_OBJECT: (PICK, NAVIGATE, STOP),
+                 APPROACH_OBJECT: (PICK, NAVIGATE, RECOVER, STOP),
                  PICK: (FINISH, RECOVER, STOP)},
     votes={OPEN: 2, PICK: 2, FINISH: 2, STOP: 2},
     total_actions=3600,
     max_decisions=900,
 )
-# The trained supervisor may also recover from an approach (its training answers), every switch needs two equal answers in a
-# row (a single answer is wrong more often: 6.5 % false "opened"), and a pick may be tried three times like the door.
+# For the trained supervisor every switch needs two equal answers in a row (a single answer is wrong more often: 6.5 %
+# false "opened"), and a pick may be tried three times like the door.
 LEARNED_TASK = dataclasses.replace(
     TASK,
-    skills=tuple(dataclasses.replace(s, max_activations={RECOVER: 5, PICK: 3}.get(s.name, s.max_activations))
+    skills=tuple(dataclasses.replace(s, max_activations={PICK: 3}.get(s.name, s.max_activations))
                  for s in TASK.skills),
-    transitions=dict(TASK.transitions, **{APPROACH_DOOR: (OPEN, NAVIGATE, RECOVER, STOP),
-                                          APPROACH_OBJECT: (PICK, NAVIGATE, RECOVER, STOP)}),
     votes=dict(TASK.votes, **{NAVIGATE: 2, RECOVER: 2, APPROACH_DOOR: 2, APPROACH_OBJECT: 2}),
 )
 TEMPLATES = (re.compile(r"^open the door to the (?P<room>.+?) and pick up the (?P<object>.+?)\.?$", re.I),
@@ -187,12 +185,12 @@ class OnboardSystem:
         return {
             NAVIGATE: self._track(lambda: Navigate(self.planner, self.body, self.nav_goal, local=self.local)),
             APPROACH_DOOR: self._track(lambda: Approach(self.pointer, DOOR_QUERY, self.door_rule, self.body,
-                                                        normal_fn=self.doorway_normal)),
+                                                        normal_fn=self.doorway_normal, planner=self.planner)),
             OPEN: self._track(lambda: MolmoBotSkill(self.shared, "door", self.door_prompt, pointer=self.pointer,
                                                     query=DOOR_QUERY, seed=self.seed)),
             RECOVER: self._track(lambda: Recover(self.body)),
             APPROACH_OBJECT: self._track(lambda: Approach(self.pointer, query, lambda: self.stand_rules["pick"],
-                                                          self.body)),
+                                                          self.body, planner=self.planner)),
             PICK: self._track(lambda: MolmoBotSkill(self.shared, "pick", self.pick_prompt, seed=self.seed)),
         }
 
@@ -212,25 +210,32 @@ class OnboardSystem:
 class RuleSupervisor:
     """Non-learned baseline supervisor on realistic information only: the skills' own status (class D), the time in
     skill and the robot's own checks. Opening ends as soon as the doorway is seen free twice in a row (house 1185: the
-    base followed the open door for 2.7 m until the budget ended). After the pick the fingers and the object's height
-    are checked (`OnboardSystem.pick_check`): not held -> recover and pick again; unknown counts as held."""
+    base followed the open door for 2.7 m until the budget ended). The pick ends as soon as the object is seen held and
+    raised twice in a row (house 1126: MolmoBot held the bowl for 145 steps, then put it down before the budget ended). At
+    the end of the budget the same check (`OnboardSystem.pick_check`) decides: not held -> recover and pick again; unknown
+    counts as held."""
     profile, model_called, privileged = "rule_realistic", False, False
 
     def __init__(self, system: OnboardSystem, *, dwell: int = 2, open_queries: int = 80, pick_queries: int = 80,
-                 door_retries: int = 2, nav_retries: int = 3, pick_retries: int = 1, open_from: int = 20):
+                 door_retries: int = 2, nav_retries: int = 3, pick_retries: int = 1, open_from: int = 20,
+                 pick_from: int = 10):
         self.system, self.dwell = system, dwell
         self.open_queries, self.pick_queries, self.door_retries = open_queries, pick_queries, door_retries
-        self.nav_retries, self.nav_recoveries = nav_retries, 0
-        self.pick_retries, self.pick_recoveries, self.pick_held = pick_retries, 0, None
-        self.open_from, self.passable_run = open_from, 0
-        self.skill, self.queries, self.hold, self.recoveries = IDLE, 0, 0, 0
-        self.after_recover = APPROACH_DOOR
+        self.nav_retries, self.pick_retries, self.pick_held = nav_retries, pick_retries, None
+        self.open_from, self.passable_run, self.pick_from, self.held_run = open_from, 0, pick_from, 0
+        self.skill, self.queries, self.hold = IDLE, 0, 0
+        # Recoveries by the skill they came from, counted when the recovery starts (an answer may be asked for twice).
+        self.recoveries, self.recover_from = Counter(), OPEN
         self.opens = 0  # "open" activations; a door found closed again after door_retries + 1 of them stops
 
     def choose(self, packet):
         skill = packet["current_skill"]
         if skill != self.skill:
+            if skill == RECOVER:
+                self.recover_from = self.skill
+                self.recoveries[self.skill] += 1
             self.skill, self.queries, self.hold, self.passable_run, self.pick_held = skill, 0, 0, 0, None
+            self.held_run = 0
             self.opens += skill == OPEN
         self.queries += 1
         st = self.system.status()
@@ -246,21 +251,15 @@ class RuleSupervisor:
             if st.get("arrived"):
                 return self._after_dwell(APPROACH_OBJECT)
             if st.get("stuck"):  # no progress or too many replans: back off, then plan again
-                if self.nav_recoveries >= self.nav_retries:
-                    return Decision(STOP)
-                decision = self._after_dwell(RECOVER)
-                if decision.command == RECOVER:
-                    self.nav_recoveries += 1
-                    self.after_recover = NAVIGATE
-                return decision
+                return self._after_dwell(self._recover_or_stop(self.nav_retries))
             return Decision(CONTINUE)
         if skill in (APPROACH_DOOR, APPROACH_OBJECT):
             if st.get("at_pose"):
                 return self._after_dwell(OPEN if skill == APPROACH_DOOR else PICK)
             if st.get("scanned_rad", 0.0) > 2 * np.pi:
                 return Decision(STOP)
-            if st.get("stalled"):  # as near as it gets: try from here
-                return self._after_dwell(OPEN if skill == APPROACH_DOOR else PICK)
+            if st.get("stalled"):  # still far from the standing pose (near it the skill reports at_pose): back off
+                return self._after_dwell(self._recover_or_stop(self.nav_retries))
             return Decision(CONTINUE)
         if skill == OPEN:
             if self.queries < self.open_queries:
@@ -273,26 +272,31 @@ class RuleSupervisor:
             # crossing and looks before it passes; a door still closed sends it back here (capped by opens).
             if self.system.door_passable() in (True, None):
                 return Decision(NAVIGATE)
-            self.after_recover = APPROACH_DOOR
-            return Decision(RECOVER if self.recoveries < self.door_retries else STOP)
+            return Decision(self._recover_or_stop(self.door_retries))
         if skill == RECOVER:
             if st.get("done"):
-                if self.after_recover == APPROACH_DOOR:  # navigation recoveries are counted when chosen
-                    self.recoveries += 1
-                return Decision(self.after_recover)
+                return Decision({OPEN: APPROACH_DOOR, PICK: APPROACH_OBJECT}.get(self.recover_from, self.recover_from))
             return Decision(CONTINUE)
         if skill == PICK:
-            if self.queries < self.pick_queries:
-                return Decision(CONTINUE)
+            if self.queries < self.pick_queries and self.pick_held is None:
+                if self.queries < self.pick_from or not checks.fingers_hold(self.system.latest):
+                    self.held_run = 0
+                    return Decision(CONTINUE)
+                self.held_run = self.held_run + 1 if self.system.pick_check()["verdict"] is True else 0
+                if self.held_run < 2:
+                    return Decision(CONTINUE)
+                self.pick_held = True
             if self.pick_held is None:  # judged once; the runtime asks again until its votes are in
                 self.pick_held = self.system.pick_check()["verdict"] is not False
-                if not self.pick_held:
-                    self.after_recover = APPROACH_OBJECT
-                    self.pick_recoveries += 1
             if self.pick_held:
                 return Decision(FINISH)
-            return Decision(RECOVER if self.pick_recoveries <= self.pick_retries else STOP)
+            return Decision(self._recover_or_stop(self.pick_retries))
         return Decision(STOP)
+
+    def _recover_or_stop(self, limit):
+        """Recover at most `limit` times from this skill, and never more often than the task allows in total."""
+        total = next(s.max_activations for s in TASK.skills if s.name == RECOVER)
+        return RECOVER if self.recoveries[self.skill] < limit and sum(self.recoveries.values()) < total else STOP
 
     def _after_dwell(self, command):
         self.hold += 1

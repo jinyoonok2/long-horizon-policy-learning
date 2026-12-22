@@ -143,7 +143,8 @@ def wilson(k: int, n: int, z: float = 1.96) -> str:
 def stages(record: dict) -> dict:
     score, result = record["score"], record["result"]
     acts, claimed, success = result["activations"], bool(result["claimed_complete"]), bool(score["success"])
-    return dict(door_tried=acts["open"] > 0, door_opened=bool(score["door_ever_open"]),
+    # "opened": 67 % of the hinge's range as the simulator's door task counts it, or wide enough that the robot got through
+    return dict(door_tried=acts["open"] > 0, door_opened=bool(score["door_ever_open"] or score["entered_target_room"]),
                 room_entered=bool(score["entered_target_room"]), pick_tried=acts["pick"] > 0,
                 lifted_once=bool(score["lifted_ever"]), success=success, success_and_said_so=success and claimed,
                 false_finish=claimed and not success, missed_finish=success and not claimed)

@@ -164,9 +164,18 @@ supervisor (recorded MolmoBot runs in held-out houses: sees 84 % of opened doors
 They are connected to the robot since December 21: `supervisor/serve.py` and `pointing/serve.py` are local model servers,
 `onboard/supervision.py` and `onboard/pointers.py` ask them, `onboard/local_path.py` is NavDP as an optional driver
 (default: straight to the A* sub-goals), `onboard/checks.py` is the robot's own check after a pick, and
-`onboard/evaluate.py` runs many houses and prints the table. Not run with MolmoBot yet: next is the closed-loop evaluation
-at level R, first the 3 train houses of December 13 (then 0 of 3 at level O2), then 100 val houses with a closed door on the
-way. The perturbed start of decision 6 is not defined in this version's code, so the first evaluation uses the normal start.
+`onboard/evaluate.py` runs many houses and prints the table.
+
+December 22: the approach follows A* on the setup map when the standing pose is far, adds what blocks it (seen in head
+depth, or touched: a bag hidden by the base in house 1013) to the map and goes around; a pick stands on the free side of
+the object that is nearest to drive to (house 10: the side first seen was the table). The rule supervisor ends a pick when
+the object is seen held and raised twice (house 1126: MolmoBot held the bowl for 145 steps, then put it down before the
+budget ended) and counts each recovery once. Two runs with every part real at level R (trained supervisor and pointing,
+MolmoBot, A* driving; one GPU): train house 1126 succeeded and the supervisor finished itself (885 actions, 11 minutes);
+val house 2 failed (the door opened to 41 %, the supervisor stopped). These are plumbing checks, not results. Next is the
+closed-loop evaluation at level R on RunPod: the 3 train houses of December 13 first, then 100 val houses with a closed
+door on the way; NavDP driving and O1-O3 afterwards on the same houses. The perturbed start of decision 6 is not defined in
+this version's code, so the first evaluation uses the normal start.
 
 1. Head depth fix: GPU smoke, then resubmit waves 2-8 (decision 10).
 2. Setup maps for all chain houses (`onboard/setup_map.py`, CPU Slurm array).

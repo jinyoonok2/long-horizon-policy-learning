@@ -393,15 +393,26 @@ class DoorStand:
 
 
 class Approach:
-    """status: found, target_map (x y z), at_pose, scanned_rad, stalled (no nearer to the standing pose for
-    `STALL_STEPS`). `rule_fn()` gives the standing rule now (for doors it depends on push or pull, which the supervisor may
-    change on the way); `normal_fn(target_xy)` gives the doorway normal from the setup map."""
+    """status: found, target_map (x y z), at_pose, scanned_rad, stalled (hardly moved for `STALL_STEPS`), detours,
+    sides (new standing poses taken).
+    `rule_fn()` gives the standing rule now (for doors it depends on push or pull, which the supervisor may change on the
+    way); `normal_fn(target_xy)` gives the doorway normal from the setup map.
 
-    STALL_STEPS, STALL_M, STALL_RAD = 60, 0.02, 0.03
+    Farther than `PATH_M` from the standing pose the robot follows A* on its map (`planner`) and looks as far ahead as
+    navigation does; something in the way that the map lacks is added to it and the robot goes around. So is something it
+    touches without seeing it (house 1013: a bag on the floor, hidden by the base, held it 2.5 m from the object). A
+    robot that cannot get nearer but stands within `NEAR_M` of the pose and faces the target counts as there: furniture
+    often keeps the base a little farther away than in the expert's data. A pick may start from any side: the robot goes
+    to the nearest one that is free on its map (house 10: the side it first saw the cup from is the table itself), and held
+    up at the right distance beside the planned pose it takes the pose on its own side."""
 
-    def __init__(self, pointer, query: str, rule_fn, body, *, normal_fn=None, remeasure: int = 10):
+    STALL_STEPS, STALL_M, STALL_RAD = 60, 0.05, 0.15
+    PATH_M, NEAR_M, NEAR_RAD, VIEW_RAD = 0.6, 0.3, 0.35, 0.6
+    BLOCKED_STEPS, TOUCH_STEPS, TOUCH_M, MAX_DETOURS, MAX_SIDES = 10, 25, 0.45, 5, 2
+
+    def __init__(self, pointer, query: str, rule_fn, body, *, normal_fn=None, remeasure: int = 10, planner=None):
         self.pointer, self.query, self.rule_fn, self.body = pointer, query, rule_fn, body
-        self.normal_fn, self.remeasure = normal_fn, remeasure
+        self.normal_fn, self.remeasure, self.planner = normal_fn, remeasure, planner
 
     def activate(self, obs):
         if self.pointer is None:
@@ -409,9 +420,9 @@ class Approach:
         self.rule = self.rule_fn()
         self.target, self.steps, self.scanned, self.homing = None, 0, 0.0, Homing(self.body)
         self.anchor = None  # robot pose when the target was first seen: fixes the side of the standing pose
-        self.nearest, self.since_nearer = (np.inf, np.inf), 0
+        self.recent, self.path, self.path_goal, self.blocked, self.side_for = [], None, None, 0, None
         self.state = dict(found=False, target_map=None, at_pose=False, scanned_rad=0.0, arms_blocked=False,
-                          stalled=False)
+                          stalled=False, detours=0, sides=0)
 
     def status(self):
         return dict(self.state)
@@ -434,7 +445,7 @@ class Approach:
             self.state["arms_blocked"] = self.homing.blocked  # recorded; the approach goes on
             self.homing = None
         pose = obs["pose_estimate"]
-        if self.target is None or self.steps % self.remeasure == 0:
+        if self.target is None or (self.steps % self.remeasure == 0 and self._in_view(pose)):
             measured = self._measure(obs)
             if measured is not None:
                 self.target = measured
@@ -449,29 +460,94 @@ class Approach:
         self.state.update(found=True, target_map=self.target.tolist())
         rule = self.rule_fn()
         if rule is not self.rule:  # push/pull changed: another standing pose
-            self.rule, self.nearest, self.since_nearer = rule, (np.inf, np.inf), 0
+            self.rule, self.path = rule, None
+            self.recent.clear()
+        self._choose_side(pose)
         goal = self.rule.pose(self.target, self.anchor, normal)
         self.state["goal"] = goal.tolist()
-        if self.rule.reached(goal, self.target, pose):
+        distance = float(np.linalg.norm(goal[:2] - pose[:2]))
+        self._watch_progress(pose)
+        facing = abs(wrap(math.atan2(self.target[1] - pose[1], self.target[0] - pose[0]) - pose[2]))
+        near = distance < self.NEAR_M and facing < self.NEAR_RAD
+        if (near and self.state["stalled"]) or self.rule.reached(goal, self.target, pose):
             self.state.update(at_pose=True, stalled=False)
             return hold()
         self.state["at_pose"] = False
-        self._watch_progress(np.linalg.norm(goal[:2] - pose[:2]), abs(wrap(goal[2] - pose[2])))
-        far = np.linalg.norm(goal[:2] - pose[:2]) > 1.0  # short moves: holonomic, no turning around
-        step = planar_step(pose, goal[:2], goal[2], face_motion=far, speed=MAX_STEP_M if far else 0.03)
-        toward = pc.to_base(np.asarray([pose[:2] + step[:2]]), pose)[0]
-        if np.hypot(*step[:2]) > 1e-3 and toward[0] > 0 and pc.obstacle_ahead(
-                obs, 0.2, half_width_m=0.3, direction=toward):
-            return {"base": np.array([0.0, 0.0, step[2]])}
+        reach = float(np.linalg.norm(self.target[:2] - pose[:2]))
+        if (not near and self._still(self.TOUCH_STEPS) and abs(reach - self.rule.distance_m) < self.NEAR_M
+                and self.state["sides"] < self.MAX_SIDES):
+            self.anchor, self.path = np.asarray(pose, dtype=float).copy(), None
+            self.state["sides"] += 1
+            self.recent.clear()
+            return hold()
+        waypoint = self._waypoint(pose, goal, distance)
+        if waypoint is not None:
+            step = planar_step(pose, waypoint, face_motion=self.planner.clearance(pose[:2]) >= Navigate.TURN_CLEARANCE_M)
+        else:
+            far = distance > 1.0  # short moves: holonomic, no turning around
+            step = planar_step(pose, goal[:2], goal[2], face_motion=far, speed=MAX_STEP_M if far else 0.03)
+        if np.hypot(*step[:2]) > 1e-3:
+            toward = pc.to_base(np.asarray([pose[:2] + step[:2]]), pose)[0]
+            driving = self.planner is not None and distance > self.PATH_M
+            hits = pc.obstacle_points(obs, *((0.45, pc.ROBOT_HALF_WIDTH_M) if driving else (0.2, 0.3)), direction=toward)
+            seen = toward[0] > 0 and len(hits) >= Navigate.MIN_HITS
+            self.blocked = self.blocked + 1 if seen else 0
+            touched = driving and not seen and self._still(self.TOUCH_STEPS)
+            if driving and self.state["detours"] < self.MAX_DETOURS and (self.blocked >= self.BLOCKED_STEPS or touched):
+                u = toward / np.linalg.norm(toward)
+                ahead = self.TOUCH_M * u + np.linspace(-0.2, 0.2, 9)[:, None] * np.array([-u[1], u[0]])
+                self.planner.add_obstacles(pc.to_map(ahead if touched else hits[:, :2], pose))
+                self.state["detours"] += 1
+                self.path, self.blocked, self.side_for = None, 0, None
+                self.recent.clear()
+            if seen:
+                return {"base": np.array([0.0, 0.0, step[2]])}
         return {"base": step}
 
-    def _watch_progress(self, distance, angle):
-        near_d, near_a = self.nearest
-        if distance < near_d - self.STALL_M or angle < near_a - self.STALL_RAD:
-            self.nearest, self.since_nearer = (min(near_d, distance), min(near_a, angle)), 0
-        else:
-            self.since_nearer += 1
-        self.state["stalled"] = self.since_nearer >= self.STALL_STEPS
+    def _choose_side(self, pose):
+        """Pick only: stand on the free side of the target that is nearest to drive to. Chosen again when the target turns
+        out to be elsewhere or the map has changed; a robot already at the right distance stays on its side."""
+        if self.planner is None or not isinstance(self.rule, PickStand):
+            return
+        if self.side_for is not None and np.linalg.norm(self.target[:2] - self.side_for) < 0.25:
+            return
+        self.side_for = self.target[:2].copy()
+        reach = float(np.linalg.norm(self.target[:2] - pose[:2]))
+        point = pose[:2] if abs(reach - self.rule.distance_m) < self.NEAR_M else \
+            self.planner.free_side(self.target[:2], pose[:2], self.rule.distance_m)
+        if point is not None:  # none free on the map: keep the side of the first sighting
+            self.anchor[:2], self.path = point[:2], None
+
+    def _in_view(self, pose) -> bool:
+        """Is the remembered target ahead? On a detour it is not, and the pointer would pick something else."""
+        bearing = math.atan2(self.target[1] - pose[1], self.target[0] - pose[0])
+        return abs(wrap(bearing - pose[2])) < self.VIEW_RAD
+
+    def _waypoint(self, pose, goal, distance):
+        """Next point of the A* path to the standing pose, or None: near, no planner or no path (then straight)."""
+        if self.planner is None or distance <= self.PATH_M:
+            self.path = None
+            return None
+        if self.path is None or np.linalg.norm(goal[:2] - self.path_goal) > 0.25:
+            path = self.planner.plan(pose[:2], goal[:2])
+            self.path = [] if path is None else list(subgoals(path, 0.5))
+            self.path_goal = goal[:2].copy()
+        while self.path and np.linalg.norm(self.path[0] - pose[:2]) < 0.15:
+            self.path.pop(0)
+        return self.path[0] if self.path else None
+
+    def _watch_progress(self, pose):
+        self.recent.append(np.asarray(pose, dtype=float).copy())
+        del self.recent[:-self.STALL_STEPS]
+        self.state["stalled"] = self._still(self.STALL_STEPS)
+
+    def _still(self, steps) -> bool:
+        """Hardly any movement or turning over the last `steps` steps."""
+        if len(self.recent) < steps:
+            return False
+        moved = np.array(self.recent[-steps:]) - self.recent[-1]
+        turned = np.abs(np.arctan2(np.sin(moved[:, 2]), np.cos(moved[:, 2]))).max()
+        return bool(turned < self.STALL_RAD and np.linalg.norm(moved[:, :2], axis=1).max() < self.STALL_M)
 
     def cancel(self):
         pass
